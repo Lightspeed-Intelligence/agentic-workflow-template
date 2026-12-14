@@ -43,7 +43,33 @@ with:
 ]
 ```
 
-- 每组一个 `~/.cache/` 下的子目录，不接受空路径段、`.`、`..`、通配符或多行路径。键和可选回退前缀是 1–512 个字母、数字、点、加号、下划线或连字符，不展开表达式。前缀命中可能过时，始终验证内容。
+### 复用不同目录和动态键
+
+下面的清单同时演示三种路径。路径、键和压缩方式要匹配常规 CI 保存时的配置，不能只比较展开后指向的目录。
+
+```json
+[
+  {"path": "~/.cache/build-tools", "key": "linux-tools-v3"},
+  {"root": "runner.temp", "path": ".tools/v2", "key": "{runner.os}-v2-{hashFiles:deps.lock}", "restore_keys": ["{runner.os}-v2-"]},
+  {"root": "github.workspace", "path": ".assets", "relative": true, "key": "resources-{iso_week}"}
+]
+```
+
+| 保存方 `path` 写法 | 恢复清单写法 |
+| --- | --- |
+| `~/.cache/build-tools` | 原样写入 `path`，省略 `root` |
+| `${{ runner.temp }}/.tools/v2` | `root: runner.temp`，`path: .tools/v2` |
+| `${{ github.workspace }}/.assets` | `root: github.workspace`，`path: .assets` |
+| `.assets` | 在上一行的基础上设置 `relative: true`，保留相对路径字符串 |
+
+工作区指 GitHub Actions 的工作区根目录；普通任务的源码在其 `consumer/` 下。`relative` 只适用于 `github.workspace`。每组只支持一个子目录，路径段允许英文字母、数字、点、加号、下划线和连字符；不接受绝对路径、空段、`.`、`..`、通配符和符号链接。两个新增根下的第一级目录在恢复前必须不存在，不能使用运行时、检出目录、控制文件等保留名称；各组目标不能重叠。不满足条件时停止恢复，不改写路径去尝试命中别的缓存。仅复用可信 CI 生成的归档，路径检查不验证归档内的每个成员。
+
+`key` 和 `restore_keys` 均可拼接以下占位符。展开后每个键或前缀为 1–512 个英文字母、数字、点、加号、下划线或连字符。最多 9 个回退前缀，不执行 Shell 或 Actions 表达式。
+
+- `{runner.os}`：例如 `Linux`。`{iso_week}`：使用 UTC 的 ISO 周年和周数（`%G-W%V`），例如 2021 年 1 月 1 日属于 `2020-W53`。
+- `{hashFiles:deps.lock}`：指定一个可信提交中的普通文件，路径相对于仓库根目录。先对 Git blob 原始字节计算 SHA-256，再对其二进制摘要计算 SHA-256，输出十六进制。与常规 CI 对相同字节使用 `${{ hashFiles('deps.lock') }}` 一致。例如上表的工具键对应 `${{ runner.os }}-v2-${{ hashFiles('deps.lock') }}`。不支持 glob、多个文件合并、符号链接、依赖检出时转换或生成的文件。不存在时直接报错，不读取 PR head 替代。
+- 周数、依赖版本、分支可见性、压缩方法或路径字符串变化都可能导致未命中。前缀命中也可能过时，仍应检查内容。
+
 - 审查使用 PR base SHA 的清单和脚本；其余流程使用事件固定的消费仓库版本。先准备任务输入，再恢复缓存，再按原有 `setup_script` 约定执行。未开启时没有新文件要求；开启时缺清单、脚本或配置非法会失败。不要在缓存中放凭据，避免恢复到系统或源码目录。
 - 共享工作流只用 `actions/cache/restore`，不保存缓存。即使完全命中也会运行脚本。脚本应先验证，缺失或不匹配时再安装，最后重新验证。不要把缓存本身当作信任依据，也不要从 PR 工作树加载安装器。
 

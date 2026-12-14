@@ -366,6 +366,7 @@ def test_setup_hook_wiring(workflow: str) -> None:
         "            .claude/skills/pr-review\n"
         "            .claude/skills/github-comment\n"
         "            .github/scripts/agentic/run-setup-hook.sh\n"
+        "            .github/scripts/agentic/cache-plan.py\n"
     ) == 2
 
     # 位置必须在审查范围冻结之后：diff/commit 列表已写入 RUNNER_TEMP，准备脚本无法
@@ -731,12 +732,14 @@ def test_trusted_policy_source(workflow: str) -> None:
         "            .github/scripts/pr-review/prepare-review-history.sh\n"
         "            ${{ inputs.setup_script }}\n"
         "            .github/agentic/caches.json\n"
+        "            ${{ inputs.restore_setup_caches && '/*' || '' }}\n"
     ) == 2
 
     for relative in (
         ".claude/skills/pr-review/SKILL.md",
         ".claude/skills/github-comment/SKILL.md",
         ".github/scripts/agentic/run-setup-hook.sh",
+        ".github/scripts/agentic/cache-plan.py",
     ):
         pinned = run(["git", "show", f"{policy_sha}:{relative}"], cwd=ROOT).stdout
         assert pinned == (ROOT / relative).read_text(), f"policy pin is stale for {relative}"

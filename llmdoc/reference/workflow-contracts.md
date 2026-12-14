@@ -47,6 +47,7 @@ revision; after updating a moving ref, use a fresh matching event/run to consume
 ## Shared Result and Publication Semantics
 
 - 五个流程均以 `steps.artifact.outcome` 产生的 `ready` 输出选择主备。模型执行、结果校验和候选校验等可恢复错误使用步骤级容错，后续步骤检查原始 `outcome`，缺少产物不能视为成功。写入型任务必须同时满足候选和校验作业的 `ready`。两条路径均无可发布结果时，最终作业失败。
+- `.github/scripts/agentic/cache-plan.py` 随共享运行时固定版本检出。清单可复用 `~/.cache/`、`runner.temp` 和 `github.workspace` 下的受限子目录；动态键仅展开运行系统、UTC ISO 周和可信提交中单个清单文件的 `hashFiles` 摘要。
 - `restore_setup_caches` 默认关闭。启用时使用可信版本的 `.github/agentic/caches.json` 和 `setup_script`，只恢复、不保存；详见 `docs/agentic-options.md`。
 
 - `question` Agent output has exactly `description`, `result_status` and `comment_body` before the

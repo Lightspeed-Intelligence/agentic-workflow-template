@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
+from datetime import datetime, timezone
 import subprocess
 import tempfile
 import textwrap
@@ -114,7 +116,11 @@ class Options(unittest.TestCase):
             self.assertNotRegex(text, r'uses: actions/cache(?:@|/save)')
             self.assertEqual(plan.count('uses: actions/cache/restore@'), 3)
             self.assertIn('if: inputs.restore_setup_caches\n', plan)
-            plans.add(plan.replace(f'SOURCE: {source}', 'SOURCE: repo'))
+            runtime = '.trusted-policy' if name == 'pr-review' else 'runtime'
+            self.assertIn(f'CACHE_RUNTIME: {runtime}\n', plan)
+            self.assertIn('python3 -I -B "$GITHUB_WORKSPACE/$CACHE_RUNTIME/.github/scripts/agentic/cache-plan.py"', plan)
+            plans.add(plan.replace(f'SOURCE: {source}', 'SOURCE: repo')
+                      .replace(f'CACHE_RUNTIME: {runtime}', 'CACHE_RUNTIME: runtime'))
             self.assertLess(primary.index('- name: Prepare '), primary.index('- &cache_plan'))
             self.assertLess(backup.index('- name: Prepare '), backup.index('- *cache_plan'))
             for i in range(3):
@@ -130,6 +136,7 @@ class Options(unittest.TestCase):
             tmp = Path(d)
             base = tmp / '.trusted-base'
             base.mkdir()
+            (tmp / '.trusted-policy').symlink_to(ROOT, target_is_directory=True)
             def git(*args):
                 subprocess.run(['git', *args], cwd=base, check=True, capture_output=True, env=fixture_env(tmp))
             git('init', '-q')
@@ -145,7 +152,9 @@ class Options(unittest.TestCase):
                 git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
                     '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'fixture')
                 manifest.write_text('untrusted working copy')
-                env = fixture_env(tmp) | {'SOURCE': '.trusted-base', 'SETUP': setup}
+                env = fixture_env(tmp) | {'SOURCE': '.trusted-base', 'SETUP': setup,
+                                          'GITHUB_WORKSPACE': str(tmp), 'CACHE_RUNTIME': '.trusted-policy',
+                                          'RUNNER_OS': 'Linux'}
                 result = subprocess.run(['bash', '-c', script], env=env, cwd=tmp, capture_output=True)
                 self.assertEqual(result.returncode == 0, ok, result.stderr)
             check(json.dumps(groups), ok=True)
@@ -160,6 +169,85 @@ class Options(unittest.TestCase):
                 check(json.dumps(bad))
             check(json.dumps(groups) * 2)
             check(json.dumps(groups[:1]), ok=True)
+
+    def test_cache_roots_and_keys(self):
+        script = step_script(job(REVIEW, 'codex_review'), 'Read trusted cache plan')
+        runtime = ROOT / '.github/scripts/agentic/cache-plan.py'
+        plan = runpy.run_path(str(runtime))
+        self.assertEqual(plan['iso_week'](datetime(2021, 1, 1, tzinfo=timezone.utc)), '2020-W53')
+        self.assertEqual(plan['iso_week'](datetime.fromisoformat('2024-12-30T01:00:00+02:00')), '2024-W52')
+        self.assertEqual(plan['iso_week'](datetime(2024, 12, 30, tzinfo=timezone.utc)), '2025-W01')
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d).resolve()
+            ws, temp = tmp / 'work', tmp / 'temp'
+            base = ws / '.trusted-base'
+            temp.mkdir()
+            (base / '.github/agentic').mkdir(parents=True)
+            (ws / '.trusted-policy').symlink_to(ROOT, target_is_directory=True)
+            env = fixture_env(tmp) | dict(SOURCE='.trusted-base', SETUP='setup.sh',
+                CACHE_RUNTIME='.trusted-policy', GITHUB_WORKSPACE=str(ws), RUNNER_TEMP=str(temp), RUNNER_OS='Linux')
+            manifest = base / '.github/agentic/caches.json'
+            (base / 'setup.sh').write_text('exit 0\n')
+            (base / 'deps.lock').write_bytes(b'trusted\n')
+            (base / 'link.lock').symlink_to('deps.lock')
+            (ws / 'deps.lock').write_bytes(b'PR head\n')
+            (ws / 'setup.sh').write_text('project script\n')
+            (ws / '.occupied').mkdir()
+            (ws / '.alias').symlink_to(temp, target_is_directory=True)
+            (temp / '.dangling').symlink_to(tmp / 'absent')
+            (tmp / '.cache').mkdir()
+            (tmp / '.cache/bad').symlink_to(ws)
+
+            def git(*args):
+                subprocess.run(['git', *args], cwd=base, env=env, capture_output=True, check=True)
+
+            git('init', '-q')
+            git('add', 'deps.lock', 'link.lock', 'setup.sh')
+            def resolve(groups, valid=True):
+                manifest.write_text(json.dumps(groups))
+                git('add', '.github/agentic/caches.json')
+                git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c',
+                    'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'fixture')
+                (base / 'deps.lock').write_bytes(b'modified checkout\n')
+                output = tmp / 'outputs'
+                output.unlink(missing_ok=True)
+                r = subprocess.run(['bash', '-c', script], env=env, cwd=ws, capture_output=True)
+                if not valid:
+                    self.assertNotEqual(r.returncode, 0, groups)
+                    self.assertFalse(output.exists())
+                    return
+                self.assertEqual(r.returncode, 0, r.stderr)
+                return json.loads(output.read_text().removeprefix('groups='))
+
+            groups = [dict(root='runner.temp', path='.tools/v2', key='{runner.os}-v2-{hashFiles:deps.lock}',
+                           restore_keys=['{runner.os}-v2-', '{runner.os}-{hashFiles:deps.lock}-']),
+                      dict(root='github.workspace', path='.assets', key='res-{iso_week}'),
+                      dict(root='github.workspace', path='build/.deps', relative=True, key='deps-v1')]
+            got = resolve(groups)
+            digest = hashlib.sha256(hashlib.sha256(b'trusted\n').digest()).hexdigest()
+            self.assertEqual(got[0]['key'], 'Linux-v2-' + digest)
+            self.assertEqual(got[0]['prefixes'], 'Linux-v2-\nLinux-' + digest + '-')
+            self.assertRegex(got[1]['key'], r'^res-\d{4}-W\d{2}$')
+            # actions/cache v4.2.3 hashes the input paths verbatim, then compression and salt.
+            def version(path):
+                return hashlib.sha256('|'.join([path, 'zstd', '1.0']).encode()).hexdigest()
+            saved = [str(temp / '.tools/v2'), str(ws / '.assets'), 'build/.deps']
+            self.assertEqual([g['path'] for g in got], saved)
+            self.assertEqual([version(g['path']) for g in got], list(map(version, saved)))
+            self.assertNotEqual(version(got[2]['path']), version(str(ws / 'build/.deps')))
+            for name in ('', '.', '..', './dir', '/abs', 'a/../b', 'a//b', 'a/', 'a*', 'a?b',
+                         '.alias/x', '.occupied', '.git/config', '.trusted-base', 'consumer',
+                         'runtime', 'setup.sh', 'review-output', 'a\nb', '../temp', '_actions'):
+                resolve([dict(groups[1], path=name)], False)
+            for name in ('_runner_file_commands', 'codex-home', 'agent-input', '.dangling/x', 'prompt.txt'):
+                resolve([dict(groups[0], path=name)], False)
+            for key in ('{env.HOME}', '{hashFiles:../deps.lock}', '{hashFiles:link.lock}',
+                        '{hashFiles:missing}', '{hashFiles:*.lock}', '$(id)', 'x'*513):
+                resolve([dict(groups[1], key=key)], False)
+            for invalid in ([dict(groups[0], relative=True)], [dict(groups[0], root='other')],
+                            [dict(path='~/.cache/bad/x', key='v1')],
+                            [groups[1], dict(groups[1], path='.assets/fonts')]):
+                resolve(invalid, False)
 
     def test_example_installer(self):
         example = (ROOT / 'docs/agentic-options.md').read_text().split('```bash\n', 1)[1].split('```', 1)[0]

@@ -910,6 +910,7 @@ def test_runtime_is_immutable() -> None:
         ".github/actions/run-agent/action.yml",
         ".github/actions/feishu-notify/action.yml",
         *[str(path.relative_to(ROOT)) for path in sorted(SCRIPTS.glob("*.sh"))],
+        ".github/scripts/agentic/cache-plan.py",
         *[
             str(path.relative_to(ROOT))
             for path in sorted((ROOT / ".claude/skills").glob("*/SKILL.md"))
