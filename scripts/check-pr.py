@@ -55,6 +55,16 @@ def head_sha(repo, number):
     return head
 
 
+def default_workflow(repo):
+    is_template = gh("api", f"repos/{repo}")["is_template"]
+    if type(is_template) is not bool:
+        raise ValueError("无法判断目标仓库是否为模板")
+    return "template-ci.yml" if is_template else "ci.yml"
+
+
+RUN_FIELDS = ("run_number", "run_id", "run_attempt")
+
+
 def latest_ci(repo, number, workflow, head):
     endpoint = (f"repos/{repo}/actions/workflows/{quote(workflow, safe='')}/runs"
                 f"?event=pull_request&head_sha={head}&per_page=100")
@@ -77,15 +87,16 @@ def latest_ci(repo, number, workflow, head):
         key = (positive(run["run_number"]), positive(run["id"]), positive(run["run_attempt"]))
         candidates.append((key, run))
     if not candidates:
-        return CI_PENDING, "未找到与此 PR 和 head 匹配的 CI"
-    (_, run_id, attempt), run = max(candidates, key=lambda pair: pair[0])
+        return CI_PENDING, "未找到与此 PR 和 head 匹配的 CI", None
+    sequence, run = max(candidates, key=lambda pair: pair[0])
+    _, run_id, attempt = sequence
     label = f"CI run {run_id} / attempt {attempt}"
     if run["status"] != "completed":
-        return CI_PENDING, f"{label} 尚未完成"
+        return CI_PENDING, f"{label} 尚未完成", sequence
     conclusion = run["conclusion"]
     if not re.fullmatch(r"[a-z_]+", conclusion):
         raise ValueError("无效的 CI 结论")
-    return (0 if conclusion == "success" else CI_FAILED), f"{label}: {conclusion}"
+    return (0 if conclusion == "success" else CI_FAILED), f"{label}: {conclusion}", sequence
 
 
 def review_state(comment):
@@ -98,10 +109,13 @@ def review_state(comment):
         return None
     try:
         state = json.loads(base64.b64decode(match[1], validate=True).decode("utf-8"))
-        if not isinstance(state, dict) or set(state) != {
+        fields = {
             "version", "head", "conclusion", "critical_count", "important_count",
             "suggestion_count", "reviewer", "model",
-        }:
+        }
+        if not isinstance(state, dict) or set(state) not in (fields, fields.union(RUN_FIELDS)):
+            return None
+        if "run_id" in state and not all(type(state[k]) is int and state[k] > 0 for k in RUN_FIELDS):
             return None
         if type(state["version"]) is not int or state["version"] != 1 or not SHA.fullmatch(state["head"]):
             return None
@@ -124,7 +138,7 @@ def timestamp(value):
     return parsed
 
 
-def pending_comments(repo, number, head):
+def pending_comments(repo, number, head, sequence):
     comments = []
     for page in pages(f"repos/{repo}/issues/{number}/comments?per_page=100"):
         if not isinstance(page, list):
@@ -133,16 +147,23 @@ def pending_comments(repo, number, head):
 
     # Scan all comments, not just those created during this CI attempt.
     found = False
+    newest = None
     pending = {}
     for comment in comments:
         state = review_state(comment)
         if state and state["head"] == head:
             found = True
+            if "run_id" in state:
+                order = tuple(state[k] for k in RUN_FIELDS)
+                newest = max(newest, order) if newest else order
             if state["conclusion"] != "APPROVE":
                 changed = max(timestamp(comment[k]) for k in ("created_at", "updated_at"))
                 pending[positive(comment["id"])] = (changed, state["conclusion"])
     if not found:
         return ["当前 head 尚无有效的自动审查评论"]
+
+    if newest is not None and newest != sequence:
+        return ["审查评论与最新 CI 运行或重试次数不匹配，请核对审查结果"]
 
     # A quoted command, a reaction or an edit to a pre-existing reply is not an ack.
     writers = {}
@@ -199,6 +220,7 @@ def check(args):
     if not re.fullmatch(r"[\w-]+/[\w.-]+", repo, re.ASCII) or repo.split("/")[1] in (".", ".."):
         raise ValueError("请使用 OWNER/REPO 格式")
     number = positive(args.pr if args.pr is not None else gh("pr", "view", "--json", "number")["number"])
+    workflow = args.workflow or default_workflow(repo)
     deadline = time.monotonic() + args.timeout
     pinned = None
     while True:
@@ -212,11 +234,11 @@ def check(args):
             if not pinned:
                 pinned = head
                 print(f"{repo} #{number} @ {head}", flush=True)
-            status, message = latest_ci(repo, number, args.workflow, head)
+            status, message, sequence = latest_ci(repo, number, workflow, head)
             if status != CI_PENDING:
-                pending = pending_comments(repo, number, head) + pending_threads(repo, number, head)
+                pending = pending_comments(repo, number, head, sequence) + pending_threads(repo, number, head)
                 # A newer run or rerun can appear while the reviews are being read.
-                if latest_ci(repo, number, args.workflow, head) != (status, message):
+                if latest_ci(repo, number, workflow, head) != (status, message, sequence):
                     status, message = CI_PENDING, "CI 状态已变化，需要重新检查"
                 elif head_sha(repo, number) != head:
                     print("PR head 已变化，请重新检查")
@@ -239,7 +261,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="只读检查 PR 的 CI、自动审查评论和未解决线程")
     parser.add_argument("pr", nargs="?", type=int, help="PR 编号，默认使用当前分支")
     parser.add_argument("-R", "--repo", help="指定 OWNER/REPO，需同时提供 PR 编号")
-    parser.add_argument("--workflow", default="ci.yml", help="CI 工作流文件名或 ID（默认 ci.yml）")
+    parser.add_argument("--workflow", help="CI 工作流文件名或 ID（默认按目标仓库是否为模板选择）")
     parser.add_argument("--expected-sha", help="预期的完整 PR head SHA")
     parser.add_argument("--wait", "--wait-ci", action="store_true", help="等待预期 head 和最新 CI 完成")
     parser.add_argument("--timeout", type=int, default=1800, help="轮询时限（秒，默认 1800）")
@@ -249,7 +271,7 @@ def main(argv=None):
         parser.error("指定仓库时请提供 PR 编号")
     if args.expected_sha is not None and not SHA.fullmatch(args.expected_sha):
         parser.error("--expected-sha 需要 40 位小写十六进制 SHA")
-    if not re.fullmatch(r"[\w.-]+\.ya?ml|[0-9]+", args.workflow, re.ASCII):
+    if args.workflow is not None and not re.fullmatch(r"[\w.-]+\.ya?ml|[0-9]+", args.workflow, re.ASCII):
         parser.error("--workflow 需要工作流文件名或 ID")
     if args.interval < 1 or args.timeout < 0:
         parser.error("--interval 必须为正，--timeout 不能为负")

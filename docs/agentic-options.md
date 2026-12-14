@@ -101,6 +101,6 @@ ensure_file "$HOME/.cache/resources/data.bin" https://example.invalid/data.bin '
 
 有效的 `REQUEST_CHANGES`、`BLOCKED` 和 `NO_CHANGES` 不触发回退。两者都没有可用产物时最终发布任务明确失败；调用方应检查 `answer`、`dispatch`、`implement`、`update` 或 `review`，不要只看主模型 job 的颜色。
 
-同一 PR 和 head SHA 的发布按组串行。发布器读取所有评论页，仅更新作者和应用身份均为 GitHub Actions 且末行含相应 v1 状态的最新匹配评论。旧的重复评论不会被批量删除。新提交单独发布，保留历史；增量范围沿用原有的基线脚本和祖先检查。列表读取或更新失败时不会再补发一条。身份校验不区分同一仓库里的不同 Actions 工作流。
+同一 PR 和 head SHA 的发布按组串行。按 `run_number`、`run_id`、`run_attempt` 依次比较新旧结果，旧运行即使重试也不能覆盖较新运行。过期结果跳过评论、通知和阻塞检查。没有运行信息的旧版标记可由新版覆盖。发布器读取所有评论页，仅更新作者和应用身份均为 GitHub Actions 且末行含相应 v1 状态的最新匹配评论。旧的重复评论不会被批量删除。新提交单独发布，保留历史；增量范围沿用原有的基线脚本和祖先检查。列表读取或更新失败时不会再补发一条。身份校验不区分同一仓库里的不同 Actions 工作流。
 
 本地使用 [推送后检查](local-review-check.md) 查看 CI、审查评论和未解决线程。选择跳过审查的 PR 没有当前提交的评论，严格检查会提示未确认，不会误报通过。

@@ -12,7 +12,7 @@ python3 scripts/check-pr.py 42 --workflow ci.yml
 python3 scripts/check-pr.py 42 -R OWNER/REPO --wait --expected-sha "$(git rev-parse HEAD)"
 ```
 
-省略编号时由 `gh pr view` 查当前分支的 PR；指定 `-R` 必须同时给编号。默认工作流是 `ci.yml`，可传文件名或数字 ID。默认只检查一次。`--wait`（同 `--wait-ci`）每隔 `--interval` 秒轮询，默认间隔 15 秒，`--timeout` 默认 1800 秒。限时针对轮询，单次 `gh` 调用另有 45 秒超时。脚本不等待人工回复。
+省略编号时由 `gh pr view` 查当前分支的 PR；指定 `-R` 必须同时给编号。未指定 `--workflow` 时，根据目标仓库的 `is_template` 选择工作流：模板仓库使用 `template-ci.yml`，普通仓库使用 `ci.yml`。无法确认仓库类型时返回 `2`。显式指定文件名或数字 ID 时不查询仓库类型。默认只检查一次。`--wait`（同 `--wait-ci`）每隔 `--interval` 秒轮询，默认间隔 15 秒，`--timeout` 默认 1800 秒。限时针对轮询，单次 `gh` 调用另有 45 秒超时。脚本不等待人工回复。
 
 **刚推送后应传入实际推送的 40 位小写 SHA。** 仅当推送的就是本地 `HEAD` 时才用上面的 `git rev-parse HEAD`。未传 `--expected-sha` 时，首次读取的远端 head 就是本次检查目标，可能仍是旧提交。传入后，远端尚未同步时不会用旧的成功结果放行；一旦锁定目标，中途换头会停止，需重新运行。
 
@@ -20,7 +20,8 @@ python3 scripts/check-pr.py 42 -R OWNER/REPO --wait --expected-sha "$(git rev-pa
 
 1. 分页读取指定工作流的 `pull_request` 运行，只看关联本 PR 编号和目标 SHA 的记录。按 `run_number` 选最新运行，再看该运行的最新 `run_attempt`。旧运行重跑不会取代新运行。没有匹配记录（包括无法确认 PR 关联）、排队中或运行中都不是成功。只有 `completed` 且 `success` 才通过。终态后读取审查信息，再复查 CI 和 head，降低检查期间重跑或推送造成的误判。各次请求不是原子快照。
 2. 分页读取 PR 对话中的全部评论，不以 CI 开始时间或新建评论为界。只识别登录名 `github-actions[bot]`、类型 `Bot`、`performed_via_github_app.slug` 为 `github-actions`，且末行是 `<!-- pr-review-state:v1:<base64-json> -->` 的评论。正文和引用不参与判断。该应用身份由多条工作流共享，不是签名。
-3. 标记解码后必须恰有 `version`（整数 1）、`head`、`conclusion`、`critical_count`、`important_count`、`suggestion_count`、`reviewer` 和 `model`。后两者为非空字符串；计数为非负整数。`APPROVE` 要求全零，`REQUEST_CHANGES` 要求前两项至少一项非零，`COMMENT` 要求前两项为零。旧 head、伪造身份或无效格式不作为审查证据。没有当前 head 的有效评论时，不判通过。
+3. 旧版标记解码后必须恰有 `version`（整数 1）、`head`、`conclusion`、`critical_count`、`important_count`、`suggestion_count`、`reviewer` 和 `model`。后两者为非空字符串；计数为非负整数。`APPROVE` 要求全零，`REQUEST_CHANGES` 要求前两项至少一项非零，`COMMENT` 要求前两项为零。旧 head、伪造身份或无效格式不作为审查证据。没有当前 head 的有效评论时，不判通过。
+   新版标记还包含 `run_number`、`run_id`、`run_attempt` 三个正整数。若当前提交有新版标记，最新标记必须与选中的 CI 运行和重试次数一致，否则返回待确认。只有旧版标记时仍按提交匹配，无法判断它属于哪次运行。
 4. 逐条检查当前 head 的 `COMMENT`（含零建议的开放问题）和 `REQUEST_CHANGES`。后发的 `APPROVE` 不会自动消除另一条评论。另用 GraphQL 分页查所有 `isResolved=false` 的审查线程，包括过时但未解决的线程；按输出链接逐条处理。
 
 ## 如何确认已处理

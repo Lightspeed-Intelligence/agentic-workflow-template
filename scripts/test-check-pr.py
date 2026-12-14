@@ -66,6 +66,9 @@ class LocalCheck(unittest.TestCase):
         self.permission = "write"
         self.permissions_read = 0
         self.ci_reads = 0
+        self.repo_reads = 0
+        self.template = False
+        self.workflow = "ci.yml"
         self.fail = None
         self.clock = 0
         for mock in (patch.object(check.subprocess, "run", side_effect=self.fake_gh),
@@ -89,7 +92,10 @@ class LocalCheck(unittest.TestCase):
             self.assertEqual(cmd[1], "api")
             if self.fail and any(self.fail in arg for arg in cmd):
                 return subprocess.CompletedProcess(cmd, 1, b'[]', b'sensitive')
-            if cmd[2:] == ["repos/team/repo/pulls/7"]:
+            if cmd[2:] == ["repos/team/repo"]:
+                self.repo_reads += 1
+                data = {"is_template": self.template}
+            elif cmd[2:] == ["repos/team/repo/pulls/7"]:
                 data = {"head": {"sha": self.heads.pop(0) if len(self.heads) > 1 else self.heads[0]}}
             elif cmd[2:] == ["repos/team/repo/collaborators/writer/permission"]:
                 self.permissions_read += 1
@@ -105,7 +111,7 @@ class LocalCheck(unittest.TestCase):
                 elif cmd[4:] == ["repos/team/repo/issues/7/comments?per_page=100"]:
                     data = self.comments
                 else:
-                    self.assertEqual(cmd[4:], ["repos/team/repo/actions/workflows/ci.yml/runs"
+                    self.assertEqual(cmd[4:], [f"repos/team/repo/actions/workflows/{self.workflow}/runs"
                                               f"?event=pull_request&head_sha={HEAD}&per_page=100"])
                     self.ci_reads += 1
                     data = self.runs.pop(0) if len(self.runs) > 1 else self.runs[0]
@@ -121,6 +127,45 @@ class LocalCheck(unittest.TestCase):
     def test_success(self):
         self.assertIn(HEAD, self.expect(0, "7", "-R", "team/repo"))
         self.assertEqual(self.ci_reads, 2)
+
+    def test_auto_workflow(self):
+        self.template, self.workflow = True, "template-ci.yml"
+        self.expect(0, "7", "-R", "team/repo")
+        self.assertEqual(self.repo_reads, 1)
+        self.template, self.workflow = False, "ci.yml"
+        self.expect(0)
+        self.assertEqual(self.repo_reads, 2)
+        self.template = "false"
+        self.expect(2)
+        self.assertEqual(self.ci_reads, 4)
+
+    def test_explicit_workflow_does_not_need_metadata(self):
+        self.template = True
+        for self.workflow in ("ci.yml", "custom.yaml", "123"):
+            self.expect(0, "--workflow", self.workflow)
+        self.assertEqual(self.repo_reads, 0)
+
+    def test_versioned_comments_track_latest_ci(self):
+        current = dict(run_number=10, run_id=110, run_attempt=2)
+        self.runs = [ci([run(9, run_attempt=5)], [run(10, run_attempt=2)])]
+        for fields in (dict(run_number=9, run_id=109, run_attempt=5),
+                       dict(current, run_attempt=1), dict(current, run_id=111),
+                       dict(current, run_attempt=3)):
+            self.comments = [[review(**fields)]]
+            self.assertIn("不匹配", self.expect(3))
+        self.comments = [[review(**current)]]
+        self.expect(0)
+        self.comments = [[review(**current, conclusion="REQUEST_CHANGES", important_count=1)]]
+        self.assertIn(ACK, self.expect(3))
+        self.comments.append([reply()])
+        self.expect(0)
+
+    def test_invalid_run_metadata(self):
+        for fields in (dict(run_number=1), dict(run_id=110, run_number=10),
+                       dict(run_number=10, run_id=110, run_attempt=True),
+                       dict(run_number=10, run_id=110, run_attempt=0)):
+            self.comments = [[review(**fields)]]
+            self.assertIn("尚无", self.expect(3))
 
     def test_missing_and_wrong_runs(self):
         for group in ([], [run(head_sha=OTHER), run(event="push"), run(pull_requests=[]),

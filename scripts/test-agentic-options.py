@@ -294,16 +294,22 @@ esac
 ''')
             fake.chmod(0o755)
             env = fixture_env(tmp) | dict(PR_NUMBER='7', REVIEW_HEAD=HEAD,
-                GITHUB_REPOSITORY='org/project', REVIEW_FILE='input.json')
+                GITHUB_REPOSITORY='org/project', REVIEW_FILE='input.json',
+                GITHUB_RUN_NUMBER='10', GITHUB_RUN_ID='110', GITHUB_RUN_ATTEMPT='2')
             result = dict(description='review', review_status='COMPLETE', conclusion='COMMENT',
                           critical_count=0, important_count=0, suggestion_count=1,
                           comment_body='updated', reviewer='codex', model='gpt-6.3-astra')
             (tmp / 'input.json').write_text(json.dumps(result))
             def publish(pages, target):
                 (tmp / 'target').unlink(missing_ok=True)
+                (tmp / 'outputs').unlink(missing_ok=True)
                 (tmp / 'pages').write_text(json.dumps(pages))
                 r = subprocess.run(['bash', '-e', '-c', script], cwd=tmp, env=env, capture_output=True)
-                if target is None:
+                if target == 'stale':
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertFalse((tmp / 'target').exists())
+                    self.assertEqual((tmp / 'outputs').read_text().splitlines(), ['stale=true'])
+                elif target is None:
                     self.assertNotEqual(r.returncode, 0)
                     self.assertFalse((tmp / 'target').exists())
                 else:
@@ -314,6 +320,9 @@ esac
             marker = re.search(r'<!-- pr-review-state:v1:(\S+) -->\s*\Z', posted)[1]
             state = json.loads(base64.b64decode(marker))
             self.assertEqual(state['head'], HEAD)
+            order = ('run_number', 'run_id', 'run_attempt')
+            self.assertEqual(tuple(state[k] for k in order), (10, 110, 2))
+            self.assertEqual(publisher.count("steps.result.outputs.stale != 'true'"), 2)
             trusted = dict(id=12, body=posted, user=dict(type='Bot', login='github-actions[bot]'),
                            performed_via_github_app=dict(slug='github-actions'))
             other = base64.b64encode(json.dumps(state | {'head': 'b'*40}).encode()).decode()
@@ -325,6 +334,29 @@ esac
             publish([decoys], 'new')
             publish([[dict(trusted, id=1)], [trusted, *decoys]], 'repos/org/project/issues/comments/12')
             self.assertEqual(json.loads((tmp / 'patch.json').read_text())['body'], posted)
+            def previous(fields, cid=12):
+                old = {k: v for k, v in state.items() if k not in order}
+                old.update(fields)
+                encoded = base64.b64encode(json.dumps(old).encode()).decode()
+                return dict(trusted, id=cid, body=posted.replace(marker, encoded))
+
+            existing = 'repos/org/project/issues/comments/12'
+            publish([[previous({})]], existing)  # legacy marker
+            publish([[previous(dict(run_number=10, run_id=110, run_attempt=1))]], existing)
+            publish([[previous(dict(run_number=9, run_id=109, run_attempt=99))]], existing)
+            publish([[previous(dict(run_number=10))]], None)
+            # Run 10 reported a major issue; a late approval must never replace it.
+            major = previous(dict(run_number=10, run_id=110, run_attempt=2,
+                                  conclusion='REQUEST_CHANGES', important_count=1, suggestion_count=0))
+            (tmp / 'input.json').write_text(json.dumps(dict(result, conclusion='APPROVE', suggestion_count=0)))
+            env.update(GITHUB_RUN_NUMBER='9', GITHUB_RUN_ID='109', GITHUB_RUN_ATTEMPT='1')
+            publish([[major]], 'stale')
+            env['GITHUB_RUN_ATTEMPT'] = '99'
+            publish([[major], [previous({}, cid=99)]], 'stale')
+            env.update(GITHUB_RUN_NUMBER='10', GITHUB_RUN_ID='110', GITHUB_RUN_ATTEMPT='1')
+            publish([[major]], 'stale')
+            env['GITHUB_RUN_ATTEMPT'] = '3'
+            publish([[major]], existing)
             publish([], None)
             publish([{'error': True}], None)
 

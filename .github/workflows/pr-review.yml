@@ -748,10 +748,16 @@ jobs:
             FOOTER="本次审查由 Claude Code fallback 链路 (claude-opus-5-5) 完成；Codex 主链路执行失败，详情见 workflow run。"
           fi
           STATE_B64=$(jq -c \
-            --arg head "${{ github.event.pull_request.head.sha }}" \
+            --arg head "$REVIEW_HEAD" \
+            --argjson run_number "$GITHUB_RUN_NUMBER" \
+            --argjson run_id "$GITHUB_RUN_ID" \
+            --argjson run_attempt "$GITHUB_RUN_ATTEMPT" \
             '{
               version: 1,
               head: $head,
+              run_number: $run_number,
+              run_id: $run_id,
+              run_attempt: $run_attempt,
               conclusion,
               critical_count,
               important_count,
@@ -769,8 +775,15 @@ jobs:
           comments="repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments"
           pages="$RUNNER_TEMP/review-pages.json"
           gh api --paginate --slurp "$comments?per_page=100" > "$pages"
-          existing=$(jq -er --arg head "$REVIEW_HEAD" '
+          # Publication is serialized per head, but jobs can reach this step out of order.
+          existing=$(jq -er --arg head "$REVIEW_HEAD" --arg current "$STATE_B64" '
             def count_ok: type == "number" and . >= 0 and floor == .;
+            def sequence:
+              if has("run_number") or has("run_id") or has("run_attempt") then
+                [.run_number, .run_id, .run_attempt] |
+                if all(.[]; count_ok and . > 0) then . else error("Invalid review run metadata") end
+              else [0, 0, 0] end;
+            ($current | @base64d | fromjson | sequence) as $incoming |
             if type != "array" or length == 0 or any(.[]; type != "array") then error("Invalid comment pages") else . end |
             [ .[][] | select(.user.login == "github-actions[bot]" and .user.type == "Bot" and
                 .performed_via_github_app.slug == "github-actions" and (.id | type == "number"))
@@ -782,8 +795,15 @@ jobs:
                   (.critical_count | count_ok) and (.important_count | count_ok) and
                   (.suggestion_count | count_ok) and (.reviewer | IN("claude", "codex")) and
                   (.model | type == "string" and length > 0))
-              | .id ] | max // ""
+              | {id, order: ($state | sequence)} ]
+            | max_by([.order, .id])
+            | if . == null then "" elif .order > $incoming then "stale" else .id end
           ' "$pages")
+          if [[ "$existing" == stale ]]; then
+            echo '::notice::A newer review already exists for this head; skipping stale publication.'
+            echo 'stale=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ -n "$existing" ]]; then
             jq -n --rawfile body "$RUNNER_TEMP/review-comment.md" '{body: $body}' > "$RUNNER_TEMP/patch.json"
             gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$existing" \
@@ -808,7 +828,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Notify Feishu
-        if: always() && inputs.use_feishu_notify
+        if: always() && inputs.use_feishu_notify && steps.result.outputs.stale != 'true'
         continue-on-error: true
         env:
           WEBHOOK_TOKEN: ${{ secrets.FEISHU_WEBHOOK_TOKEN }}
@@ -913,7 +933,7 @@ jobs:
           exit 1
 
       - name: Fail review on blocking findings
-        if: steps.result.outcome == 'success' && inputs.fail_on_blocker
+        if: steps.result.outcome == 'success' && inputs.fail_on_blocker && steps.result.outputs.stale != 'true'
         env:
           CRITICAL_COUNT: ${{ steps.result.outputs.critical_count }}
         run: |

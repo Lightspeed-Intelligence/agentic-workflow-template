@@ -49,6 +49,7 @@ Only `COMPLETE` is publishable. `INCOMPLETE` is a structured soft failure even w
 ## Review Range and History
 
 - 发布作业按仓库、PR 和 head SHA 串行化。遍历整个 PR 的评论，只更新末行含同一 head 且身份、格式有效的最新机器人评论。新 head 单独发布，保留增量审查所需的 v1 标记。
+- 同一 head 的新版标记按 `(run_number, run_id, run_attempt)` 比较；较旧的运行不更新评论、不发送通知，也不对过期结果执行阻塞检查。旧版标记没有这三个字段，按早于所有新版标记处理。
 
 - The complete reviewer policy comes from the single `pr-review/SKILL.md` at the immutable template
   revision pinned by `.github/workflows/pr-review.yml`, not from the consumer repository. That revision
