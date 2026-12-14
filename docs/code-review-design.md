@@ -121,7 +121,8 @@ question:
 
 ## Code Review 的详细流程
 
-这是本文重点。当一个非 Draft 的 PR 被 opened / synchronize / reopened / ready_for_review 时，审查流程启动：
+默认跳过草稿；可用 `review_drafts: true` 包含草稿，或用 `same_repo_only: true` 排除 fork。
+当一个符合条件的 PR 被 opened / synchronize / reopened / ready_for_review 时，审查流程启动：
 
 ```mermaid
 flowchart TD
@@ -152,7 +153,7 @@ flowchart TD
     full["读取预生成的审查范围和历史结论<br/>Agent 不查询评论、不持有 GitHub token"]
     review["逐文件审查代码<br/>标记高信号问题"]
     json["返回结构化 JSON<br/>包含待发布 comment_body"]
-    publish["发布 Job 校验结果<br/>gh pr comment 代发"]
+    publish["发布 Job 校验结果<br/>同一提交更新评论，新提交另发"]
 
     start --> load --> full --> review
     review --> json --> publish
@@ -205,7 +206,7 @@ Agent 有完整本地权限，但 runner 只预装通用工具链。需要特定
 中断、商品/资金/权益错位、事件与归因回归、状态口径及关键流程阻塞；未知业务事实列限制，
 不猜内部事件或指标定义。正常可达的条件性故障需按证据报告，合法策略变化不自动计问题。
 
-publisher 发出评论和通知后，`critical_count > 0` 会使稳定的 `pr-review / review` 检查
+默认 `fail_on_blocker: true`。设为 `false` 时只报告阻塞意见。默认情况下，publisher 发出评论和通知后，`critical_count > 0` 会使稳定的 `pr-review / review` 检查
 失败；仅 MAJOR 仍为告警。该门禁不触发模型 fallback，调用方须在分支保护中要求此检查，
 并监听 `ready_for_review`，确保草稿转待审后重新执行审查。跟随 `@main` 的消费者在模板合并
 后通过新事件使用新版；固定旧 SHA 或独立工作流仍须一次升级。CR 通过不代表线上验收通过。
@@ -331,7 +332,7 @@ Agent artifact 内含 `comment_body`；reusable workflow 的公开 `structured_o
 flowchart LR
     AI["Codex / Claude Code 输出 JSON"] --> artifact["短期 artifact<br/>跨权限边界传递"]
     artifact --> jq["发布 Job 用 jq 校验"]
-    jq --> comment["gh pr comment 代发"]
+    jq --> comment["同一提交更新评论，新提交另发"]
     jq --> summary["GitHub Step Summary<br/>(给人看的日志)"]
     jq --> color["conclusion → 卡片颜色"]
     jq --> desc["description → 卡片正文"]

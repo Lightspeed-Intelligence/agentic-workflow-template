@@ -30,6 +30,11 @@ jobs:
       - name: Test agentic workflow contracts
         run: python3 scripts/test-agentic-workflow-contract.py
 
+      - name: Test optional workflow features and local PR checks
+        run: |
+          python3 -B scripts/test-agentic-options.py
+          python3 -B scripts/test-check-pr.py
+
   issue-dispatch:
     if: github.event_name == 'issues' && github.event.repository.is_template
     permissions:

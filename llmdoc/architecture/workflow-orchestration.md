@@ -41,7 +41,7 @@ copying Agent logic.
 
 `question` and `issue-dispatch` normalize the primary result against their complete task-specific
 schema before upload. A missing field, wrong type, extra field or structured `INCOMPLETE` result
-makes the primary job fail and starts Claude Code from the original fixed input. The publisher accepts
+leaves the primary without a ready artifact and starts Claude Code from the original fixed input. The publisher accepts
 only `COMPLETE` JSON, authenticates an existing marker comment by Bot and App identity, and removes
 the comment body from caller-visible output.
 

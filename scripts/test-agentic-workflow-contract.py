@@ -197,10 +197,10 @@ def test_fallback_and_artifact_flow() -> None:
         publisher = job_block(text, final)
         assert text.index(f"  {primary}:") < text.index(f"  {fallback}:") < text.index(f"  {final}:")
         assert "    needs: prepare\n" in job_block(text, primary)
-        failed = f"needs.{primary}.result != 'success'"
+        failed = f"needs.{primary}.outputs.ready != 'true'"
         deps = f"prepare, {primary}"
         if role == "candidate":
-            failed = f"({failed} || needs.validate_codex.result != 'success')"
+            failed = f"({failed} || needs.validate_codex.outputs.ready != 'true')"
             deps += ", validate_codex"
             assert "validated-candidate" in publisher and "publish-change.sh" in publisher
             assert "candidate-codex" not in publisher and "candidate-claude" not in publisher
@@ -208,14 +208,14 @@ def test_fallback_and_artifact_flow() -> None:
             assert '.result_status == "COMPLETE"' in publisher
         backup = job_block(text, fallback)
         assert f"    needs: [{deps}]\n" in backup
-        assert f"    if: always() && needs.prepare.result == 'success' && {failed}\n" in backup
+        assert f"    if: always() && !cancelled() && needs.prepare.result == 'success' && {failed}\n" in backup
 
         for provider, model in (("codex", "gpt-6.3-astra"), ("claude", "claude-opus-5-5")):
             job = f"{provider}_{role}"
             agent = job_block(text, job)
             assert f"provider: {provider}\n          model: {model}\n" in agent
             assert f"            {provider} {model} {name}\n" in agent
-            condition = f"needs.{job}.result == 'success'"
+            condition = f"needs.{job}.outputs.ready == 'true'"
             producer = agent
             kind = "result"
             if role == "candidate":
@@ -223,7 +223,7 @@ def test_fallback_and_artifact_flow() -> None:
                 assert f"    needs: [prepare, {job}]\n" in producer
                 assert f"name: {name}-candidate-{provider}\n" in agent
                 assert f"name: {name}-candidate-{provider}\n" in producer
-                condition += f" && needs.validate_{provider}.result == 'success'"
+                condition += f" && needs.validate_{provider}.outputs.ready == 'true'"
                 kind = "validated"
             if provider == "claude":
                 condition = f"{failed} && {condition}"
@@ -910,6 +910,7 @@ def test_runtime_is_immutable() -> None:
         ".github/actions/run-agent/action.yml",
         ".github/actions/feishu-notify/action.yml",
         *[str(path.relative_to(ROOT)) for path in sorted(SCRIPTS.glob("*.sh"))],
+        ".github/scripts/agentic/cache-plan.py",
         *[
             str(path.relative_to(ROOT))
             for path in sorted((ROOT / ".claude/skills").glob("*/SKILL.md"))
