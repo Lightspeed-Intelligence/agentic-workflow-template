@@ -235,6 +235,11 @@ jobs:
           export CODEX_HOME="$RUNNER_TEMP/codex-home"
           mkdir -p "$CODEX_HOME"
           BASE_URL="${OPENAI_BASE_URL:-https://llm.fantacy.live}"
+          endpoint="${BASE_URL%/}"
+          case "$endpoint" in
+            */v1) ;;
+            *) endpoint="$endpoint/v1" ;;
+          esac
           cat > "$CODEX_HOME/config.toml" <<EOF
           model = "gpt-6.3-astra"
           model_provider = "gateway"
@@ -243,7 +248,7 @@ jobs:
 
           [model_providers.gateway]
           name = "gateway"
-          base_url = "${BASE_URL%/}/v1"
+          base_url = "$endpoint"
           env_key = "OPENAI_API_KEY"
           wire_api = "responses"
           EOF
