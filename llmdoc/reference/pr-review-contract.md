@@ -2,8 +2,8 @@
 
 ## Fixed Runtime
 
-- Primary: `@anthropic-ai/claude-code@2.1.282` package wrapper, model `claude-opus-5-5`.
-- Fallback: `@openai/codex@0.159.3`, model `gpt-6.1-sol`, explicit `model_reasoning_effort = "medium"`.
+- Primary: `@openai/codex@0.177.4`, model `gpt-6.3-astra`, `model_reasoning_effort = "medium"`, `service_tier = "priority"`.
+- Fallback: `@anthropic-ai/claude-code@2.1.346` package wrapper, model `claude-opus-5-5`.
 - `pr-review.yml` installs both CLIs inline instead of through `run-agent`; its versions must equal
   `.github/actions/run-agent/action.yml`, which `scripts/test-agentic-workflow-contract.py` asserts.
 - Reviewer timeouts: 45 minutes each; publisher runs only after reviewer jobs settle.
@@ -35,7 +35,7 @@ critical_count     non-negative integer
 important_count    non-negative integer
 suggestion_count   non-negative integer
 comment_body       non-empty Markdown, <= 60000 characters
-reviewer/model     claude/claude-opus-5-5 | codex/gpt-6.1-sol
+reviewer/model     codex/gpt-6.3-astra | claude/claude-opus-5-5
 ```
 
 `APPROVE` requires all counts zero. `REQUEST_CHANGES` requires critical or important nonzero.
@@ -76,7 +76,7 @@ Only `COMPLETE` is publishable. `INCOMPLETE` is a structured soft failure even w
 
 ## Failure Semantics
 
-- Any Claude job non-success, including structured `review_status=INCOMPLETE`, triggers Codex.
+- Any Codex job non-success, including structured `review_status=INCOMPLETE`, triggers Claude Code.
 - `INCOMPLETE` means core diff/worktree/context is inaccessible or meaningful code review cannot be
   performed. A project-specific test unavailable because of runner tooling is disclosed, not alone fatal.
 - Findings are successful review results; `REQUEST_CHANGES` does not trigger fallback. After comment
