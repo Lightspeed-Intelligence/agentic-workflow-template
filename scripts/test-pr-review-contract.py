@@ -10,6 +10,7 @@ import re
 import subprocess
 import tempfile
 import textwrap
+import tomllib
 from pathlib import Path
 
 
@@ -663,6 +664,23 @@ def test_model_secret_routing(workflow: str, caller: str) -> None:
     assert 'BASE_URL="${ANTHROPIC_BASE_URL:-https://llm.fantacy.live}"' in workflow
 
 
+def test_codex_base_url(workflow: str) -> None:
+    job = job_block(workflow, "codex_review")
+    step = next(line.strip().removeprefix("- name: ") for line in job.splitlines()
+                if line.strip().startswith("- name: Review with Codex"))
+    body = extract_step_run(job, step)
+    config_script = body[body.index("export CODEX_HOME="):body.index("\nEOF\n") + len("\nEOF\n")]
+    for base in ("https://api.example.org", "https://gateway.example.org/proxy"):
+        for suffix in ("", "/", "/v1", "/v1/"):
+            with tempfile.TemporaryDirectory() as tmp:
+                run(["bash", "-eu", "-c", config_script], cwd=Path(tmp), env={
+                    "PATH": os.environ["PATH"], "RUNNER_TEMP": tmp, "OPENAI_BASE_URL": base + suffix,
+                })
+                config = tomllib.loads((Path(tmp) / "codex-home/config.toml").read_text())
+                actual = config["model_providers"][config["model_provider"]]["base_url"]
+                assert actual == base + "/v1", (base + suffix, actual)
+
+
 def test_model_names(workflow: str, readme: str, question_workflow: str) -> None:
     assert workflow.count("--model claude-opus-5-5") == 1
     assert workflow.count('model = "gpt-6.3-astra"') == 1
@@ -884,6 +902,7 @@ def main() -> None:
     test_setup_hook_wiring(workflow)
     test_setup_hook_behavior()
     test_model_secret_routing(workflow, caller)
+    test_codex_base_url(workflow)
     test_model_names(workflow, readme, question_workflow)
     test_checkout_credentials(workflow, caller)
     test_trusted_policy_source(workflow)
