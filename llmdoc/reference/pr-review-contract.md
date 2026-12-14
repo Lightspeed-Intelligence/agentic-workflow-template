@@ -10,6 +10,10 @@
 
 ## Inputs and Secrets
 
+- `review_drafts` 默认 `false`；`same_repo_only` 默认 `false`。三个作业在检出前使用同一范围判断。
+- `fail_on_blocker` 默认 `true`。关闭后仍发布阻塞意见和计数，不因意见本身标红检查。
+- `restore_setup_caches` 默认 `false`。启用时从 PR base 读取缓存清单，见 `docs/agentic-options.md`。
+
 - `use_feishu_notify` boolean, default `true`.
 - `extra_allowed_tools` comma-separated Claude tool patterns; only normalized repository-relative
   `git -C` plus `diff`, `log`, `show`, `status`, `rev-parse`, `merge-base` or `ls-files`.
@@ -44,6 +48,8 @@ Only `COMPLETE` is publishable. `INCOMPLETE` is a structured soft failure even w
 
 ## Review Range and History
 
+- 发布作业按仓库、PR 和 head SHA 串行化。遍历整个 PR 的评论，只更新末行含同一 head 且身份、格式有效的最新机器人评论。新 head 单独发布，保留增量审查所需的 v1 标记。
+
 - The complete reviewer policy comes from the single `pr-review/SKILL.md` at the immutable template
   revision pinned by `.github/workflows/pr-review.yml`, not from the consumer repository. That revision
   is the same single shared runtime pin the four agentic workflows use; read the current value from the
@@ -76,11 +82,11 @@ Only `COMPLETE` is publishable. `INCOMPLETE` is a structured soft failure even w
 
 ## Failure Semantics
 
-- Any Codex job non-success, including structured `review_status=INCOMPLETE`, triggers Claude Code.
+- 主审查仅在有效产物上传后输出 `ready=true`。未完成、模型执行或上传失败时，由备用任务接手；主动取消不启动备用。
 - `INCOMPLETE` means core diff/worktree/context is inaccessible or meaningful code review cannot be
   performed. A project-specific test unavailable because of runner tooling is disclosed, not alone fatal.
 - Findings are successful review results; `REQUEST_CHANGES` does not trigger fallback. After comment
-  and notification, validated `critical_count > 0` fails the stable publisher `review` job; MAJOR-only
+  and notification, with `fail_on_blocker=true`, validated `critical_count > 0` fails the stable publisher `review` job; MAJOR-only
   findings remain warnings. Consumers must require this check and listen for `ready_for_review`.
 - If neither reviewer succeeds, notification may run but the publisher job ultimately fails.
 - Feishu is best effort and cannot turn a failed review into success or a successful review into failure.

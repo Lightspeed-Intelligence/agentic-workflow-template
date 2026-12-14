@@ -13,7 +13,7 @@ pull_request event
   -> codex_review: read-only token, full local execution, gpt-6.3-astra
   -> on process/schema/soft failure: independent claude_review, read-only token, claude-opus-5-5
   -> one-day structured artifact
-  -> publish: deterministic validation, pull-requests: write, gh pr comment
+  -> publish: deterministic validation, pull-requests: write, update or create a trusted per-head comment
   -> optional Feishu notification
 ```
 
@@ -76,7 +76,7 @@ is a configuration error and fails the job; runtime failure is an environment co
 - Reviewer success requires process success, schema/count validation and structured `review_status=COMPLETE`; `INCOMPLETE` is an exit-zero soft-failure signal.
 - `INCOMPLETE` is reserved for inaccessible core review inputs or inability to perform meaningful
   code analysis. An unavailable project-specific test/tool is recorded but is not sufficient alone.
-- Claude Code runs only when the whole Codex job is non-success and uses a fresh runner.
+- 主审查没有上传有效产物时，备用审查在独立 runner 上执行。范围外的事件和主动取消不触发备用。
 - The artifact includes `comment_body`; public `structured_output` removes it but retains reviewer/model identity.
 - Publisher revalidates `review_status=COMPLETE`, type, length, count/conclusion semantics and the reviewer/model pair before commenting.
 

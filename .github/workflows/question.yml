@@ -12,6 +12,10 @@ on:
         description: "是否发送飞书通知"
         type: boolean
         default: true
+      restore_setup_caches:
+        description: "从可信版本的 .github/agentic/caches.json 只读恢复最多三组缓存，再执行 setup_script"
+        type: boolean
+        default: false
       setup_script:
         description: "消费仓库环境准备脚本的相对路径，从事件固定的消费者 checkout 读取；留空则不执行。执行失败不终止任务，Agent 会披露受限的验证"
         type: string
@@ -94,6 +98,8 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+    outputs:
+      ready: ${{ steps.artifact.outcome == 'success' }}
     steps:
       - name: Checkout consumer source without persisted credentials
         uses: actions/checkout@v5
@@ -154,6 +160,60 @@ jobs:
           PROMPT
 
       # 任务输入已冻结，准备脚本只影响 Agent 可用的验证工具链。
+      - &cache_plan
+        name: Read trusted cache plan
+        if: inputs.restore_setup_caches
+        id: cache_plan
+        env:
+          SOURCE: consumer
+          SETUP: ${{ inputs.setup_script }}
+        run: |
+          set -euo pipefail
+          cd "$SOURCE"
+          if [[ ! "$SETUP" =~ ^[A-Za-z0-9._/-]+$ || ! -f "$SETUP" || "$(realpath -- "$SETUP")" != "$PWD/$SETUP" ]]; then
+            echo '::error::Cache restore requires a regular, trusted setup_script'
+            exit 1
+          fi
+          git ls-files --error-unmatch -- "$SETUP" > /dev/null
+          git show HEAD:.github/agentic/caches.json | jq -cse '
+            def safe: type == "string" and test("^[A-Za-z0-9_.+-]{1,512}$") and (test("[[:cntrl:]]") | not);
+            def location: type == "string" and test("^~/[.]cache/[A-Za-z0-9_.+/-]+$") and
+              (test("[[:cntrl:]]") | not) and (split("/") | all(. != ".." and . != "." and . != ""));
+            if length != 1 then error("Expected one cache manifest") else .[0] end |
+            if type == "array" and (length >= 1 and length <= 3) and all(.[];
+              (.key | safe) and (.path | location) and ((.restore_keys // []) | type == "array" and all(.[]; safe)))
+            then map({key, path, prefixes: ((.restore_keys // []) | join("\n"))})
+            else error("Invalid cache plan: expected 1-3 groups under ~/.cache/") end
+          ' > "$RUNNER_TEMP/cache-plan.json"
+          printf 'groups=%s\n' "$(< "$RUNNER_TEMP/cache-plan.json")" >> "$GITHUB_OUTPUT"
+
+      - &restore_0
+        name: Restore setup cache 1
+        if: inputs.restore_setup_caches && steps.cache_plan.outcome == 'success' && fromJSON(steps.cache_plan.outputs.groups)[0].key != ''
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ fromJSON(steps.cache_plan.outputs.groups)[0].path }}
+          key: ${{ fromJSON(steps.cache_plan.outputs.groups)[0].key }}
+          restore-keys: ${{ fromJSON(steps.cache_plan.outputs.groups)[0].prefixes }}
+
+      - &restore_1
+        name: Restore setup cache 2
+        if: inputs.restore_setup_caches && steps.cache_plan.outcome == 'success' && fromJSON(steps.cache_plan.outputs.groups)[1].key != ''
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ fromJSON(steps.cache_plan.outputs.groups)[1].path }}
+          key: ${{ fromJSON(steps.cache_plan.outputs.groups)[1].key }}
+          restore-keys: ${{ fromJSON(steps.cache_plan.outputs.groups)[1].prefixes }}
+
+      - &restore_2
+        name: Restore setup cache 3
+        if: inputs.restore_setup_caches && steps.cache_plan.outcome == 'success' && fromJSON(steps.cache_plan.outputs.groups)[2].key != ''
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ fromJSON(steps.cache_plan.outputs.groups)[2].path }}
+          key: ${{ fromJSON(steps.cache_plan.outputs.groups)[2].key }}
+          restore-keys: ${{ fromJSON(steps.cache_plan.outputs.groups)[2].prefixes }}
+
       - name: Run repository setup script
         timeout-minutes: 15
         env:
@@ -167,6 +227,8 @@ jobs:
             review
 
       - name: Answer with Codex
+        id: execute
+        continue-on-error: true
         uses: ./runtime/.github/actions/run-agent
         with:
           provider: codex
@@ -179,6 +241,9 @@ jobs:
           result_file: ${{ runner.temp }}/raw-result.json
 
       - name: Normalize Codex result
+        id: normalize
+        if: steps.execute.outcome == 'success'
+        continue-on-error: true
         run: |
           mkdir -p "$RUNNER_TEMP/agent-result"
           bash runtime/.github/scripts/agentic/normalize-answer-result.sh \
@@ -186,6 +251,9 @@ jobs:
             codex gpt-6.3-astra question
 
       - name: Upload Codex answer
+        id: artifact
+        if: steps.normalize.outcome == 'success'
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: question-result-codex
@@ -194,14 +262,22 @@ jobs:
           overwrite: true
           retention-days: 1
 
+      - name: Record unsuccessful attempt
+        if: ${{ !cancelled() && steps.artifact.outcome != 'success' }}
+        run: |
+          echo "::warning::Primary attempt did not produce a usable artifact; see the failed step."
+          echo "Primary attempt: execution=${{ steps.execute.outcome }}, normalization=${{ steps.normalize.outcome }}, artifact=${{ steps.artifact.outcome }}" >> "$GITHUB_STEP_SUMMARY"
+
   claude_answer:
     name: Answer with Claude Code (fallback)
     needs: [prepare, codex_answer]
-    if: always() && needs.prepare.result == 'success' && needs.codex_answer.result != 'success'
+    if: always() && !cancelled() && needs.prepare.result == 'success' && needs.codex_answer.outputs.ready != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
       contents: read
+    outputs:
+      ready: ${{ steps.artifact.outcome == 'success' }}
     steps:
       - name: Checkout consumer source without persisted credentials
         uses: actions/checkout@v5
@@ -262,6 +338,11 @@ jobs:
           PROMPT
 
       # 与 Codex job 同一处理：输入已冻结，准备脚本只影响验证工具链。
+      - *cache_plan
+      - *restore_0
+      - *restore_1
+      - *restore_2
+
       - name: Run repository setup script
         timeout-minutes: 15
         env:
@@ -294,6 +375,7 @@ jobs:
             claude claude-opus-5-5 question
 
       - name: Upload Claude answer
+        id: artifact
         uses: actions/upload-artifact@v4
         with:
           name: question-result-claude
@@ -316,14 +398,14 @@ jobs:
       result_status: ${{ steps.publish.outputs.result_status }}
     steps:
       - name: Download Codex answer
-        if: needs.codex_answer.result == 'success'
+        if: needs.codex_answer.outputs.ready == 'true'
         uses: actions/download-artifact@v4
         with:
           name: question-result-codex
           path: ${{ runner.temp }}/agent-result
 
       - name: Download Claude answer
-        if: needs.codex_answer.result != 'success' && needs.claude_answer.result == 'success'
+        if: needs.codex_answer.outputs.ready != 'true' && needs.claude_answer.outputs.ready == 'true'
         uses: actions/download-artifact@v4
         with:
           name: question-result-claude
@@ -331,7 +413,7 @@ jobs:
 
       - name: Validate and publish answer
         id: publish
-        if: needs.codex_answer.result == 'success' || needs.claude_answer.result == 'success'
+        if: needs.codex_answer.outputs.ready == 'true' || needs.claude_answer.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -388,7 +470,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Fail when no answer succeeded
-        if: always() && needs.codex_answer.result != 'success' && needs.claude_answer.result != 'success'
+        if: always() && needs.codex_answer.outputs.ready != 'true' && needs.claude_answer.outputs.ready != 'true'
         run: |
           echo "::error::Codex 主链路与 Claude Code fallback 均执行失败"
           exit 1

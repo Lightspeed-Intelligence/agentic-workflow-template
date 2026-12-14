@@ -251,14 +251,17 @@ def test_publisher_gate(workflow: str) -> None:
     primary = job_block(workflow, "codex_review")
     fallback = job_block(workflow, "claude_review")
     assert workflow.index("  codex_review:") < workflow.index("  claude_review:")
-    assert "    if: github.event.pull_request.draft == false\n" in primary
+    scope = ("(inputs.review_drafts || github.event.pull_request.draft == false) && "
+             "(!inputs.same_repo_only || github.event.pull_request.head.repo.full_name == github.repository)")
+    assert f"    if: {scope}\n" in primary
+    assert f"    if: always() && !cancelled() && {scope}\n" in job_block(workflow, "publish")
     assert 'model = "gpt-6.3-astra"' in primary and 'service_tier = "priority"' in primary
     assert "    needs: codex_review\n" in fallback and "--model claude-opus-5-5" in fallback
-    assert "    if: always() && github.event.pull_request.draft == false && needs.codex_review.result != 'success'\n" in fallback
+    assert f"    if: always() && !cancelled() && {scope} && needs.codex_review.outputs.ready != 'true'\n" in fallback
     publisher = job_block(workflow, "publish")
     for reviewer, job, condition in (
-        ("codex", primary, "needs.codex_review.result == 'success'"),
-        ("claude", fallback, "needs.codex_review.result != 'success' && needs.claude_review.result == 'success'"),
+        ("codex", primary, "needs.codex_review.outputs.ready == 'true'"),
+        ("claude", fallback, "needs.codex_review.outputs.ready != 'true' && needs.claude_review.outputs.ready == 'true'"),
     ):
         artifact = f"name: review-result-{reviewer}\n"
         assert artifact in job
@@ -727,6 +730,7 @@ def test_trusted_policy_source(workflow: str) -> None:
         "sparse-checkout: |\n"
         "            .github/scripts/pr-review/prepare-review-history.sh\n"
         "            ${{ inputs.setup_script }}\n"
+        "            .github/agentic/caches.json\n"
     ) == 2
 
     for relative in (
@@ -873,7 +877,7 @@ def test_blocking_findings_gate(workflow: str) -> None:
     gate = extract_step_run(workflow, "Fail review on blocking findings")
     assert "name: review" in publisher
     assert publisher.index("Notify Feishu") < publisher.index("Fail review on blocking findings")
-    assert "if: steps.result.outcome == 'success'" in publisher
+    assert "if: steps.result.outcome == 'success' && inputs.fail_on_blocker" in publisher
     assert "CRITICAL_COUNT: ${{ steps.result.outputs.critical_count }}" in publisher
     for count, expected in ((0, 0), (1, 1), (2, 1), ("1e+30", 1), ("0.0", 0)):
         result = run(["bash", "-c", gate], env=os.environ | {"CRITICAL_COUNT": str(count)}, check=False)

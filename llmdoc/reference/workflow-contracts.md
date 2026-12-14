@@ -7,7 +7,7 @@
 | `issue-dispatch.yml` | Issue opened | Agents contents read; `dispatch` issues write | Codex primary/Claude fallback analyzes only; authenticated publisher comments |
 | `implement.yml` | Issue comment matches implementation keyword | candidates/validators contents read; `implement` contents/issues/PR write | Agent produces a local commit bundle; validator gates deterministic push/PR/comment |
 | `question.yml` | Issue comment starts question keyword | Agents contents read; `answer` issues write | Codex primary/Claude fallback returns JSON; authenticated publisher comments |
-| `pr-review.yml` | Non-draft PR opened/synchronized/reopened | reviewers read-only; publisher PR write | Codex primary, isolated Claude fallback, artifact publication |
+| `pr-review.yml` | PR events; drafts excluded by default | reviewers read-only; publisher PR write | Codex primary, isolated Claude fallback, artifact publication |
 | `update-llmdoc.yml` | External reusable caller only. Scheduled calls from Lightspeed-Intelligence skip every job, including publication and notification | candidates/validators contents read; `update` contents/PR write | Agent produces an llmdoc-only bundle; validator gates deterministic PR publication |
 
 ## Callers
@@ -45,6 +45,9 @@ revision; after updating a moving ref, use a fresh matching event/run to consume
   Checkouts disable credential persistence and Agent processes never receive PAT or GitHub tokens.
 
 ## Shared Result and Publication Semantics
+
+- 五个流程均以 `steps.artifact.outcome` 产生的 `ready` 输出选择主备。模型执行、结果校验和候选校验等可恢复错误使用步骤级容错，后续步骤检查原始 `outcome`，缺少产物不能视为成功。写入型任务必须同时满足候选和校验作业的 `ready`。两条路径均无可发布结果时，最终作业失败。
+- `restore_setup_caches` 默认关闭。启用时使用可信版本的 `.github/agentic/caches.json` 和 `setup_script`，只恢复、不保存；详见 `docs/agentic-options.md`。
 
 - `question` Agent output has exactly `description`, `result_status` and `comment_body` before the
   normalizer adds reviewer/model identity. `issue-dispatch` additionally requires exactly

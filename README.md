@@ -94,6 +94,12 @@ Lightspeed-Intelligence 组织已停用定时 llmdoc 更新。旧调用方通过
 
 ## 配置项
 
+- [可选配置和示例](docs/agentic-options.md)：五个工作流都可用 `restore_setup_caches` 只读恢复缓存；
+  PR 审查另有 `review_drafts`、`same_repo_only` 和 `fail_on_blocker`。不传时保留原有范围和阻塞策略。
+- 主任务执行、结果校验或候选校验失败时保留诊断并尝试备用模型。判断结果以最终发布任务为准。
+  同一个 PR 的同一提交重跑会更新可信机器人的审查评论，新提交另发一条。
+- [推送后检查](docs/local-review-check.md)：可选的只读脚本，等待最新 CI、检查尚未确认的审查和未解决的讨论。
+
 ### 工作流输入
 
 ```yaml
@@ -207,7 +213,7 @@ PR 审查规范由 reusable workflow 所在的 template 仓库以固定 commit �
 中断、商品/资金/权益错位、事件与归因回归、状态口径及关键流程阻塞；未知业务事实列限制，
 不猜内部事件或指标定义。正常可达的条件性故障需按证据报告，合法策略变化不自动计问题。
 
-publisher 发出评论和通知后，`critical_count > 0` 会使稳定的 `pr-review / review` 检查
+默认情况下，publisher 发出评论和通知后，`critical_count > 0` 会使稳定的 `pr-review / review` 检查
 失败；仅 MAJOR 仍为告警。该门禁不触发模型 fallback，调用方须在分支保护中要求此检查，
 并监听 `ready_for_review`，确保草稿转待审后重新执行审查。跟随 `@main` 的消费者在模板合并
 后通过新事件使用新版；固定旧 SHA 或独立工作流仍须一次升级。CR 通过不代表线上验收通过。

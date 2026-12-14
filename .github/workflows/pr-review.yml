@@ -15,6 +15,22 @@ on:
         description: "Claude Code fallback 的额外只读 Git 工具模式（逗号分隔），仅接受 Bash(git -C <path> <read-only-subcommand>:*)；这是仓库特定工具提示，不是权限安全边界"
         type: string
         default: ""
+      review_drafts:
+        description: "审查草稿 PR"
+        type: boolean
+        default: false
+      same_repo_only:
+        description: "仅审查同仓库分支"
+        type: boolean
+        default: false
+      fail_on_blocker:
+        description: "发布评论后，发现阻塞问题时让检查失败"
+        type: boolean
+        default: true
+      restore_setup_caches:
+        description: "从可信版本的 .github/agentic/caches.json 只读恢复最多三组缓存，再执行 setup_script"
+        type: boolean
+        default: false
       setup_script:
         description: "消费仓库环境准备脚本的相对路径，从 PR base commit 读取；留空则不执行。执行失败不终止审查，Agent 会披露受限的验证"
         type: string
@@ -44,12 +60,14 @@ jobs:
   # Git 凭据；Agent 步骤本身仅收到模型 API key，不收到 GitHub token 或 PAT。
   codex_review:
     name: Review with Codex (primary)
-    if: github.event.pull_request.draft == false
+    if: (inputs.review_drafts || github.event.pull_request.draft == false) && (!inputs.same_repo_only || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
       contents: read
       pull-requests: read
+    outputs:
+      ready: ${{ steps.artifact.outcome == 'success' }}
     steps:
       - name: Checkout PR head without persisted credentials
         uses: actions/checkout@v5
@@ -73,6 +91,7 @@ jobs:
           sparse-checkout: |
             .github/scripts/pr-review/prepare-review-history.sh
             ${{ inputs.setup_script }}
+            .github/agentic/caches.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
           token: ${{ github.token }}
@@ -206,6 +225,60 @@ jobs:
 
       # 审查范围已冻结到 RUNNER_TEMP，准备脚本无法再影响审查哪些改动，只能影响
       # 用什么工具验证。位置仍在安装 CLI 之前，因此它写入的 PATH 对 Agent 有效。
+      - &cache_plan
+        name: Read trusted cache plan
+        if: inputs.restore_setup_caches
+        id: cache_plan
+        env:
+          SOURCE: .trusted-base
+          SETUP: ${{ inputs.setup_script }}
+        run: |
+          set -euo pipefail
+          cd "$SOURCE"
+          if [[ ! "$SETUP" =~ ^[A-Za-z0-9._/-]+$ || ! -f "$SETUP" || "$(realpath -- "$SETUP")" != "$PWD/$SETUP" ]]; then
+            echo '::error::Cache restore requires a regular, trusted setup_script'
+            exit 1
+          fi
+          git ls-files --error-unmatch -- "$SETUP" > /dev/null
+          git show HEAD:.github/agentic/caches.json | jq -cse '
+            def safe: type == "string" and test("^[A-Za-z0-9_.+-]{1,512}$") and (test("[[:cntrl:]]") | not);
+            def location: type == "string" and test("^~/[.]cache/[A-Za-z0-9_.+/-]+$") and
+              (test("[[:cntrl:]]") | not) and (split("/") | all(. != ".." and . != "." and . != ""));
+            if length != 1 then error("Expected one cache manifest") else .[0] end |
+            if type == "array" and (length >= 1 and length <= 3) and all(.[];
+              (.key | safe) and (.path | location) and ((.restore_keys // []) | type == "array" and all(.[]; safe)))
+            then map({key, path, prefixes: ((.restore_keys // []) | join("\n"))})
+            else error("Invalid cache plan: expected 1-3 groups under ~/.cache/") end
+          ' > "$RUNNER_TEMP/cache-plan.json"
+          printf 'groups=%s\n' "$(< "$RUNNER_TEMP/cache-plan.json")" >> "$GITHUB_OUTPUT"
+
+      - &restore_0
+        name: Restore setup cache 1
+        if: inputs.restore_setup_caches && steps.cache_plan.outcome == 'success' && fromJSON(steps.cache_plan.outputs.groups)[0].key != ''
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ fromJSON(steps.cache_plan.outputs.groups)[0].path }}
+          key: ${{ fromJSON(steps.cache_plan.outputs.groups)[0].key }}
+          restore-keys: ${{ fromJSON(steps.cache_plan.outputs.groups)[0].prefixes }}
+
+      - &restore_1
+        name: Restore setup cache 2
+        if: inputs.restore_setup_caches && steps.cache_plan.outcome == 'success' && fromJSON(steps.cache_plan.outputs.groups)[1].key != ''
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ fromJSON(steps.cache_plan.outputs.groups)[1].path }}
+          key: ${{ fromJSON(steps.cache_plan.outputs.groups)[1].key }}
+          restore-keys: ${{ fromJSON(steps.cache_plan.outputs.groups)[1].prefixes }}
+
+      - &restore_2
+        name: Restore setup cache 3
+        if: inputs.restore_setup_caches && steps.cache_plan.outcome == 'success' && fromJSON(steps.cache_plan.outputs.groups)[2].key != ''
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ fromJSON(steps.cache_plan.outputs.groups)[2].path }}
+          key: ${{ fromJSON(steps.cache_plan.outputs.groups)[2].key }}
+          restore-keys: ${{ fromJSON(steps.cache_plan.outputs.groups)[2].prefixes }}
+
       - name: Run repository setup script
         timeout-minutes: 15
         env:
@@ -219,6 +292,8 @@ jobs:
             review
 
       - name: Install pinned Codex CLI without lifecycle scripts
+        id: install
+        continue-on-error: true
         run: |
           CODEX_INSTALL_DIR="$RUNNER_TEMP/codex-0.177.4"
           npm install --ignore-scripts --no-audit --no-fund \
@@ -226,6 +301,9 @@ jobs:
           "$CODEX_INSTALL_DIR/node_modules/.bin/codex" --version
 
       - name: Review with Codex and GPT-6.3-Astra
+        id: run_review
+        if: steps.install.outcome == 'success'
+        continue-on-error: true
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY || secrets.ANTHROPIC_API_KEY }}
           OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL || secrets.ANTHROPIC_BASE_URL }}
@@ -294,6 +372,9 @@ jobs:
           jq -e '.review_status == "COMPLETE"' review-output/review.json > /dev/null
 
       - name: Upload Codex review result
+        id: artifact
+        if: steps.run_review.outcome == 'success'
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: review-result-codex
@@ -302,16 +383,24 @@ jobs:
           overwrite: true
           retention-days: 1
 
+      - name: Record unsuccessful attempt
+        if: ${{ !cancelled() && steps.artifact.outcome != 'success' }}
+        run: |
+          echo "::warning::Primary attempt did not produce a usable artifact; see the failed step."
+          echo "Primary attempt: installation=${{ steps.install.outcome }}, review=${{ steps.run_review.outcome }}, artifact=${{ steps.artifact.outcome }}" >> "$GITHUB_STEP_SUMMARY"
+
   # 独立 runner 避免失败的 Codex 进程污染 fallback 的工作树、工具或输入。
   claude_review:
     name: Review with Claude Code (fallback)
     needs: codex_review
-    if: always() && github.event.pull_request.draft == false && needs.codex_review.result != 'success'
+    if: always() && !cancelled() && (inputs.review_drafts || github.event.pull_request.draft == false) && (!inputs.same_repo_only || github.event.pull_request.head.repo.full_name == github.repository) && needs.codex_review.outputs.ready != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
       contents: read
       pull-requests: read
+    outputs:
+      ready: ${{ steps.artifact.outcome == 'success' }}
     steps:
       - name: Checkout PR head without persisted credentials
         uses: actions/checkout@v5
@@ -335,6 +424,7 @@ jobs:
           sparse-checkout: |
             .github/scripts/pr-review/prepare-review-history.sh
             ${{ inputs.setup_script }}
+            .github/agentic/caches.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
           token: ${{ github.token }}
@@ -467,6 +557,11 @@ jobs:
           PROMPT_EOF
 
       # 与 Codex job 同一处理：范围已冻结，准备脚本只影响验证工具链。
+      - *cache_plan
+      - *restore_0
+      - *restore_1
+      - *restore_2
+
       - name: Run repository setup script
         timeout-minutes: 15
         env:
@@ -587,6 +682,7 @@ jobs:
           ' "$GITHUB_WORKSPACE/review-output/review.json" > /dev/null
 
       - name: Upload Claude review result
+        id: artifact
         uses: actions/upload-artifact@v4
         with:
           name: review-result-claude
@@ -598,8 +694,11 @@ jobs:
   # 唯一拥有 PR 写权限的 job。它不运行 Agent，也不接收模型 API key。
   publish:
     name: review
+    concurrency:
+      group: agentic-review-publish-${{ github.repository }}-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+      cancel-in-progress: false
     needs: [codex_review, claude_review]
-    if: always() && github.event.pull_request.draft == false
+    if: always() && !cancelled() && (inputs.review_drafts || github.event.pull_request.draft == false) && (!inputs.same_repo_only || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -608,14 +707,14 @@ jobs:
       structured_output: ${{ steps.result.outputs.structured_output }}
     steps:
       - name: Download Codex review result
-        if: needs.codex_review.result == 'success'
+        if: needs.codex_review.outputs.ready == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: review-result-codex
           path: .review-input
 
       - name: Download Claude review result
-        if: needs.codex_review.result != 'success' && needs.claude_review.result == 'success'
+        if: needs.codex_review.outputs.ready != 'true' && needs.claude_review.outputs.ready == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: review-result-claude
@@ -623,11 +722,14 @@ jobs:
 
       - name: Validate and publish review comment
         id: result
-        if: needs.codex_review.result == 'success' || needs.claude_review.result == 'success'
+        if: needs.codex_review.outputs.ready == 'true' || needs.claude_review.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REVIEW_HEAD: ${{ github.event.pull_request.head.sha }}
           REVIEW_FILE: .review-input/review.json
         run: |
+          set -euo pipefail
           jq -e '
             (type == "object") and
             (.description | type == "string" and length > 0 and length <= 500 and (test("[\\r\\n]") | not)) and
@@ -674,9 +776,31 @@ jobs:
             echo "<!-- pr-review-state:v1:${STATE_B64} -->"
           } >> "$RUNNER_TEMP/review-comment.md"
 
-          gh pr comment "${{ github.event.pull_request.number }}" \
-            --repo "${{ github.repository }}" \
-            --body-file "$RUNNER_TEMP/review-comment.md"
+          comments="repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments"
+          pages="$RUNNER_TEMP/review-pages.json"
+          gh api --paginate --slurp "$comments?per_page=100" > "$pages"
+          existing=$(jq -er --arg head "$REVIEW_HEAD" '
+            def count_ok: type == "number" and . >= 0 and floor == .;
+            if type != "array" or length == 0 or any(.[]; type != "array") then error("Invalid comment pages") else . end |
+            [ .[][] | select(.user.login == "github-actions[bot]" and .user.type == "Bot" and
+                .performed_via_github_app.slug == "github-actions" and (.id | type == "number"))
+              | ((.body // "") | rtrimstr("\n") | split("\n") | last // "") as $line
+              | (try ($line | capture("^<!-- pr-review-state:v1:(?<data>[A-Za-z0-9+/=]+) -->$")
+                  | .data | @base64d | fromjson) catch empty) as $state
+              | select($state | type == "object" and .version == 1 and .head == $head and
+                  (.conclusion | IN("APPROVE", "COMMENT", "REQUEST_CHANGES")) and
+                  (.critical_count | count_ok) and (.important_count | count_ok) and
+                  (.suggestion_count | count_ok) and (.reviewer | IN("claude", "codex")) and
+                  (.model | type == "string" and length > 0))
+              | .id ] | max // ""
+          ' "$pages")
+          if [[ -n "$existing" ]]; then
+            jq -n --rawfile body "$RUNNER_TEMP/review-comment.md" '{body: $body}' > "$RUNNER_TEMP/patch.json"
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$existing" \
+              --input "$RUNNER_TEMP/patch.json" --silent
+          else
+            gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/review-comment.md"
+          fi
 
           STRUCTURED_OUTPUT=$(jq -c 'del(.comment_body)' "$REVIEW_FILE")
           echo "structured_output=$STRUCTURED_OUTPUT" >> "$GITHUB_OUTPUT"
@@ -799,7 +923,7 @@ jobs:
           exit 1
 
       - name: Fail review on blocking findings
-        if: steps.result.outcome == 'success'
+        if: steps.result.outcome == 'success' && inputs.fail_on_blocker
         env:
           CRITICAL_COUNT: ${{ steps.result.outputs.critical_count }}
         run: |
@@ -809,7 +933,7 @@ jobs:
           fi
 
       - name: Fail when no reviewer succeeded
-        if: always() && needs.codex_review.result != 'success' && needs.claude_review.result != 'success'
+        if: always() && needs.codex_review.outputs.ready != 'true' && needs.claude_review.outputs.ready != 'true'
         run: |
           echo "::error::Codex 主链路与 Claude Code fallback 均执行失败"
           exit 1

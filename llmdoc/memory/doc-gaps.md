@@ -11,7 +11,7 @@
   secret sees this on every non-review run. Fixing it changes pinned runtime and needs a pin advance.
 - Whether organization-level secrets reach a newly created public repository is unverified; the live
   check used a private repository.
-- Fork-PR behavior for secret-backed review is not defined.
+- `same_repo_only` 可在检出前跳过 fork；允许 fork 不意味着平台会提供所需的凭据。
 - No automated integration fixture exercises a private cross-repository submodule or a legacy
   consumer without the latest template files; the local contract harness verifies static credential
   and fallback invariants but cannot prove cross-repository GitHub access.
@@ -22,8 +22,7 @@
   credential to the hook step would let it export that credential through `GITHUB_ENV` to later steps
   holding the model key, breaking the invariant that Agent processes receive no GitHub/PAT token. A
   scoped credential interface for private dependencies is still undesigned.
-- Setup-hook caching is undefined. Codex and Claude run on separate runners, so a consumer with a slow
-  toolchain pays the preparation cost twice within the 45-minute reviewer budget.
+- 可选缓存恢复的离线测试不覆盖托管 runner 上的跨分支可见性、归档版本和实际下载。
 - `setup_script` does not reach the `validate_codex`/`validate_claude` jobs, which execute a consumer's
   optional base-pinned `.github/agentic/validate.sh`. For the exact scenario that motivated the hook — a
   project needing a specific JDK or an internal Python package — that validator still cannot run. Extending

@@ -1,0 +1,80 @@
+# 工作流的可选配置
+
+在现有调用方 job 的 `with` 中增加需要的选项即可。沿用原来的 `uses`、权限与凭据转发，不需要复制共享工作流。使用这些选项前，请先确认 `uses` 指向已经声明它们的版本。
+
+```yaml
+# jobs.<审查任务>.with
+with:
+  review_drafts: true
+  same_repo_only: true
+  fail_on_blocker: false
+  restore_setup_caches: true
+  setup_script: .github/agentic/setup.sh
+```
+
+前三项仅用于 `pr-review.yml`。后两项也可以单独用于 `question`、`issue-dispatch`、`implement` 和 `update-llmdoc`。
+
+| 参数 | 默认值 | 含义 |
+| --- | --- | --- |
+| `review_drafts` | `false` | 设为 `true` 时也审查草稿。调用方仍须监听相应事件，建议保留 `ready_for_review`。 |
+| `same_repo_only` | `false` | 设为 `true` 时，仅当 PR 来源仓库等于当前仓库才运行主审、备用和发布任务。来源不可用也跳过，不检出、不通知。允许 fork 不会改变平台的凭据限制。 |
+| `fail_on_blocker` | `true` | 默认发布评论和通知后，阻塞问题使最终检查失败。设为 `false` 仅报告意见，保留结论和计数，执行失败或发布失败仍标红。 |
+| `restore_setup_caches` | `false` | 开启时两个模型各自在独立 runner 上只读恢复 1–3 组缓存；需要同时指定可信 `setup_script`。 |
+
+## 复用常规 CI 的缓存
+
+先在可信分支配置常规 CI 写入缓存。每组独立保存，恢复时使用**相同的路径和缓存键**，平台还会检查分支可见性、压缩方式等。示例为固定版本的 Linux 缓存；更新资源时同时更新键和安装脚本中的校验值。
+
+```yaml
+# 常规 CI 的可信构建步骤之后，禁止在执行外部贡献的代码之后保存共享缓存。
+- uses: actions/cache/save@v4
+  with:
+    path: ~/.cache/build-tools
+    key: linux-tools-v3
+```
+
+在调用仓库的 `.github/agentic/caches.json` 中声明要读取的组，示例如下。其他两组由常规 CI 分别保存。
+
+```json
+[
+  {"path": "~/.cache/build-tools", "key": "linux-tools-v3"},
+  {"path": "~/.cache/dependencies", "key": "linux-deps-v2", "restore_keys": ["linux-deps-"]},
+  {"path": "~/.cache/resources", "key": "linux-resources-v7"}
+]
+```
+
+- 每组一个 `~/.cache/` 下的子目录，不接受空路径段、`.`、`..`、通配符或多行路径。键和可选回退前缀是 1–512 个字母、数字、点、加号、下划线或连字符，不展开表达式。前缀命中可能过时，始终验证内容。
+- 审查使用 PR base SHA 的清单和脚本；其余流程使用事件固定的消费仓库版本。先准备任务输入，再恢复缓存，再按原有 `setup_script` 约定执行。未开启时没有新文件要求；开启时缺清单、脚本或配置非法会失败。不要在缓存中放凭据，避免恢复到系统或源码目录。
+- 共享工作流只用 `actions/cache/restore`，不保存缓存。即使完全命中也会运行脚本。脚本应先验证，缺失或不匹配时再安装，最后重新验证。不要把缓存本身当作信任依据，也不要从 PR 工作树加载安装器。
+
+以下示例假设常规 CI 缓存了一个固定版本的文件。使用前替换地址和摘要；可为每个必需文件调用一次。校验值须来自可信版本，不能来自下载内容或缓存本身。
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+ensure_file() {
+  local target=$1 url=$2 digest=$3
+  mkdir -p "$(dirname "$target")"
+  if ! printf '%s  %s\n' "$digest" "$target" | sha256sum --check --status; then
+    local tmp
+    tmp=$(mktemp "$RUNNER_TEMP/resource.XXXXXXXX")
+    curl --fail --silent --show-error --location --proto '=https' --output "$tmp" "$url"
+    printf '%s  %s\n' "$digest" "$tmp" | sha256sum --check --status
+    mv -f -- "$tmp" "$target"
+  fi
+  printf '%s  %s\n' "$digest" "$target" | sha256sum --check --status
+}
+ensure_file "$HOME/.cache/resources/data.bin" https://example.invalid/data.bin '<SHA256>'
+```
+
+安装脚本按原约定在消费仓库工作区运行。不要改动受跟踪文件或留下未忽略的产物。脚本执行出错或脚本自身超时会把验证限制写入提示词，不会单独触发备用模型。工作区污染或配置错误仍然失败。独立候选验证作业不执行准备脚本，也不恢复这些缓存。
+
+## 如何判断一次运行是否成功
+
+每个模型只有在结果合法、上传成功后才输出 `ready=true`。写入型任务还需要相应的独立校验任务上传成功。主模型执行失败、结构化输出 `INCOMPLETE`、结果不合规、候选验证失败或产物上传失败时，保留原始步骤日志和摘要，备用模型从固定输入重新开始。可恢复的主步骤失败不会单独留下失败检查。检出失败、配置错误、runner 故障或整个 job 超时等基础设施错误不被吞掉。
+
+有效的 `REQUEST_CHANGES`、`BLOCKED` 和 `NO_CHANGES` 不触发回退。两者都没有可用产物时最终发布任务明确失败；调用方应检查 `answer`、`dispatch`、`implement`、`update` 或 `review`，不要只看主模型 job 的颜色。
+
+同一 PR 和 head SHA 的发布按组串行。发布器读取所有评论页，仅更新作者和应用身份均为 GitHub Actions 且末行含相应 v1 状态的最新匹配评论。旧的重复评论不会被批量删除。新提交单独发布，保留历史；增量范围沿用原有的基线脚本和祖先检查。列表读取或更新失败时不会再补发一条。身份校验不区分同一仓库里的不同 Actions 工作流。
+
+本地使用 [推送后检查](local-review-check.md) 查看 CI、审查评论和未解决线程。选择跳过审查的 PR 没有当前提交的评论，严格检查会提示未确认，不会误报通过。
