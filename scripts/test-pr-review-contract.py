@@ -10,6 +10,7 @@ import re
 import subprocess
 import tempfile
 import textwrap
+import tomllib
 from pathlib import Path
 
 
@@ -85,7 +86,7 @@ def state(head: str, *, critical: int = 0, important: int = 0, suggestion: int =
         "important_count": important,
         "suggestion_count": suggestion,
         "reviewer": "codex",
-        "model": "gpt-6.1-sol",
+        "model": "gpt-6.3-astra",
     }
 
 
@@ -218,7 +219,7 @@ def test_publisher_gate(workflow: str) -> None:
         "suggestion_count": 0,
         "comment_body": "## review",
         "reviewer": "codex",
-        "model": "gpt-6.1-sol",
+        "model": "gpt-6.3-astra",
     }
     assert jq_accepts(program, valid)
 
@@ -240,16 +241,29 @@ def test_publisher_gate(workflow: str) -> None:
         valid | {"model": "claude-opus-5-5"},
         valid | {"model": "gpt-5.6-sol"},
         valid | {"model": "gpt-6-sol"},
+        valid | {"model": "gpt-6.1-sol"},
         request_changes | {"model": "claude-opus-5"},
     ]
     for value in invalid_values:
         assert not jq_accepts(program, value), value
 
     assert ".review_status == \"COMPLETE\"" in workflow
-    assert "needs.claude_review.result != 'success'" in job_block(workflow, "codex_review")
-    assert workflow.index("  claude_review:") < workflow.index("  codex_review:")
-    assert "if: needs.codex_review.result == 'success'" in workflow
-    assert "if: needs.claude_review.result == 'success'" in workflow
+    primary = job_block(workflow, "codex_review")
+    fallback = job_block(workflow, "claude_review")
+    assert workflow.index("  codex_review:") < workflow.index("  claude_review:")
+    assert "    if: github.event.pull_request.draft == false\n" in primary
+    assert 'model = "gpt-6.3-astra"' in primary and 'service_tier = "priority"' in primary
+    assert "    needs: codex_review\n" in fallback and "--model claude-opus-5-5" in fallback
+    assert "    if: always() && github.event.pull_request.draft == false && needs.codex_review.result != 'success'\n" in fallback
+    publisher = job_block(workflow, "publish")
+    for reviewer, job, condition in (
+        ("codex", primary, "needs.codex_review.result == 'success'"),
+        ("claude", fallback, "needs.codex_review.result != 'success' && needs.claude_review.result == 'success'"),
+    ):
+        artifact = f"name: review-result-{reviewer}\n"
+        assert artifact in job
+        downloads = [step for step in publisher.split("      - name: ") if artifact in step]
+        assert len(downloads) == 1 and f"        if: {condition}\n" in downloads[0], reviewer
     assert body.index("STATE_B64=") < body.index("gh pr comment")
     assert "pr-review-state:v1:${STATE_B64}" in body
 
@@ -353,8 +367,8 @@ def test_setup_hook_wiring(workflow: str) -> None:
 
     # 位置必须在审查范围冻结之后：diff/commit 列表已写入 RUNNER_TEMP，准备脚本无法
     # 再影响审查哪些改动；同时仍在安装 CLI 之前，它写入的 PATH 对 Agent 有效。
-    # 必须逐 job 切片：在整份 workflow 文本上用 str.index 只会命中 claude 主链路那一处，
-    # codex fallback 的顺序实际不会被检查。
+    # 必须逐 job 切片：在整份 workflow 文本上用 str.index 只会命中 codex 主链路那一处，
+    # claude fallback 的顺序实际不会被检查。
     for job, cli in (
         ("codex_review", "Install pinned Codex CLI"),
         ("claude_review", "Install pinned Claude Code CLI"),
@@ -650,18 +664,36 @@ def test_model_secret_routing(workflow: str, caller: str) -> None:
     assert 'BASE_URL="${ANTHROPIC_BASE_URL:-https://llm.fantacy.live}"' in workflow
 
 
+def test_codex_base_url(workflow: str) -> None:
+    job = job_block(workflow, "codex_review")
+    step = next(line.strip().removeprefix("- name: ") for line in job.splitlines()
+                if line.strip().startswith("- name: Review with Codex"))
+    body = extract_step_run(job, step)
+    config_script = body[body.index("export CODEX_HOME="):body.index("\nEOF\n") + len("\nEOF\n")]
+    for base in ("https://api.example.org", "https://gateway.example.org/proxy"):
+        for suffix in ("", "/", "/v1", "/v1/"):
+            with tempfile.TemporaryDirectory() as tmp:
+                run(["bash", "-eu", "-c", config_script], cwd=Path(tmp), env={
+                    "PATH": os.environ["PATH"], "RUNNER_TEMP": tmp, "OPENAI_BASE_URL": base + suffix,
+                })
+                config = tomllib.loads((Path(tmp) / "codex-home/config.toml").read_text())
+                actual = config["model_providers"][config["model_provider"]]["base_url"]
+                assert actual == base + "/v1", (base + suffix, actual)
+
+
 def test_model_names(workflow: str, readme: str, question_workflow: str) -> None:
     assert workflow.count("--model claude-opus-5-5") == 1
-    assert workflow.count('model = "gpt-6.1-sol"') == 1
+    assert workflow.count('model = "gpt-6.3-astra"') == 1
     assert "claude-opus-4-8" not in workflow
     assert "gpt-5.6-sol" not in workflow
     assert "gpt-6-sol" not in workflow
+    assert "gpt-6.1-sol" not in workflow
     assert not re.search(r"claude-opus-5(?![-.\w])", workflow)
 
     pr_example = re.search(r"// pr-review\n\{.*?\n\}", readme, re.DOTALL)
     question_example = re.search(r"// question\n\{.*?\n\}", readme, re.DOTALL)
-    assert pr_example and '"model": "claude-opus-5-5 | gpt-6.1-sol"' in pr_example.group(0)
-    assert question_example and '"model": "claude-opus-5-5 | gpt-6.1-sol"' in question_example.group(0)
+    assert pr_example and '"model": "gpt-6.3-astra | claude-opus-5-5"' in pr_example.group(0)
+    assert question_example and '"model": "gpt-6.3-astra | claude-opus-5-5"' in question_example.group(0)
     assert "model: claude-opus-5-5" in question_workflow
 
 
@@ -847,7 +879,7 @@ def test_blocking_findings_gate(workflow: str) -> None:
         result = run(["bash", "-c", gate], env=os.environ | {"CRITICAL_COUNT": str(count)}, check=False)
         assert result.returncode == expected, (count, result)
     # Model jobs remain successful for valid findings; only publication gates merge.
-    assert "critical_count" not in job_block(workflow, "codex_review").split("if:", 1)[1].split("runs-on:", 1)[0]
+    assert "critical_count" not in job_block(workflow, "claude_review").split("if:", 1)[1].split("runs-on:", 1)[0]
 
 
 def main() -> None:
@@ -870,6 +902,7 @@ def main() -> None:
     test_setup_hook_wiring(workflow)
     test_setup_hook_behavior()
     test_model_secret_routing(workflow, caller)
+    test_codex_base_url(workflow)
     test_model_names(workflow, readme, question_workflow)
     test_checkout_credentials(workflow, caller)
     test_trusted_policy_source(workflow)
