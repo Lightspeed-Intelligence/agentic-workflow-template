@@ -257,7 +257,9 @@ def test_publisher_gate(workflow: str) -> None:
     assert f"    if: always() && !cancelled() && {scope}\n" in job_block(workflow, "publish")
     assert 'model = "gpt-6.3-astra"' in primary and 'service_tier = "priority"' in primary
     assert "    needs: codex_review\n" in fallback and "--model claude-opus-5-5" in fallback
-    assert f"    if: always() && !cancelled() && {scope} && needs.codex_review.outputs.ready != 'true'\n" in fallback
+    assert (f"    if: always() && !cancelled() && {scope} && needs.codex_review.outputs.ready != 'true'"
+            f" && needs.codex_review.outputs.setup_outcome != 'failure'"
+            f" && (!inputs.fail_on_setup_error || inputs.setup_script == '' || needs.codex_review.outputs.setup_outcome == 'success')\n") in fallback
     publisher = job_block(workflow, "publish")
     for reviewer, job, condition in (
         ("codex", primary, "needs.codex_review.outputs.ready == 'true'"),
@@ -320,7 +322,7 @@ def test_extra_allowed_tools(workflow: str) -> None:
 def test_setup_hook_wiring(workflow: str) -> None:
     assert workflow.count("setup_script:\n        description:") == 1
     assert workflow.count('SETUP_SCRIPT: ${{ inputs.setup_script }}') == 2
-    assert workflow.count("timeout-minutes: 15") == 2
+    assert workflow.count("timeout-minutes: ${{ inputs.agent_timeout_minutes }}") == 2
 
     # 必须捕获到下一个步骤（或 job）边界，而不是到第一个空行。YAML 块标量允许内部空行，
     # 用 `\n\n` 截断会让空行之后的内容逃过本函数的全部断言，例如追加一行把 secret 写入
@@ -356,7 +358,8 @@ def test_setup_hook_wiring(workflow: str) -> None:
             step,
         ), step
         # 步骤级兜底必须挂在这个步骤上，而不是文件里任意位置。
-        assert "timeout-minutes: 15" in step, step
+        assert "timeout-minutes: ${{ fromJSON(steps.options.outputs.setup_step) }}" in step, step
+        assert "SETUP_HOOK_TIMEOUT: ${{ inputs.setup_timeout_minutes }}m" in step, step
 
     # 脚本必须出现在可信策略检出的 sparse-checkout 列表里。少写或写错这一行时 CI 仍然
     # 通过，但运行时找不到脚本：hook 步骤没有 continue-on-error，Agent job 会直接失败，
@@ -679,8 +682,10 @@ def test_codex_base_url(workflow: str) -> None:
             with tempfile.TemporaryDirectory() as tmp:
                 run(["bash", "-eu", "-c", config_script], cwd=Path(tmp), env={
                     "PATH": os.environ["PATH"], "RUNNER_TEMP": tmp, "OPENAI_BASE_URL": base + suffix,
+                    "CODEX_EFFORT": "medium", "CODEX_TIER": "priority",
                 })
                 config = tomllib.loads((Path(tmp) / "codex-home/config.toml").read_text())
+                assert config["model_reasoning_effort"] == "medium" and config["service_tier"] == "priority"
                 actual = config["model_providers"][config["model_provider"]]["base_url"]
                 assert actual == base + "/v1", (base + suffix, actual)
 
@@ -780,10 +785,15 @@ def test_trusted_policy_source(workflow: str) -> None:
         assert "15-minute step, non-fatal" not in text, str(doc.relative_to(ROOT))
 
     # 步骤级兜底与 job 级超时的数字同样会漂移，一并与 workflow 实际值绑定。
-    step_backstop = re.search(r"^        timeout-minutes: (\d+)$", workflow, re.M)
-    assert step_backstop, "hook 步骤必须声明 timeout-minutes"
-    job_timeout = re.search(r"^    timeout-minutes: (\d+)$", workflow, re.M)
-    assert job_timeout, "reviewer job 必须声明 timeout-minutes"
+    def default_minutes(option: str) -> int:
+        match = re.search(rf"^      {option}:\n        description: [^\n]+\n        type: number\n        default: (\d+)$",
+                          workflow, re.M)
+        assert match, option
+        return int(match.group(1))
+
+    assert default_minutes("setup_timeout_minutes") == int(minutes)
+    step_backstop = int(minutes) + 2
+    job_timeout = default_minutes("agent_timeout_minutes")
     for doc in (
         ROOT / "README.md",
         ROOT / "llmdoc/reference/pr-review-contract.md",
@@ -793,11 +803,11 @@ def test_trusted_policy_source(workflow: str) -> None:
     ):
         text = doc.read_text()
         if "timeout-minutes" in text:
-            assert f"timeout-minutes: {step_backstop.group(1)}" in text, (
-                str(doc.relative_to(ROOT)), step_backstop.group(1),
+            assert f"timeout-minutes: {step_backstop}" in text, (
+                str(doc.relative_to(ROOT)), step_backstop,
             )
     contract_doc = (ROOT / "llmdoc/reference/pr-review-contract.md").read_text()
-    assert f"{job_timeout.group(1)} minutes" in contract_doc, job_timeout.group(1)
+    assert f"{job_timeout} 分钟" in contract_doc, job_timeout
 
     policy_files = run([
         "git", "ls-tree", "-r", "--name-only", policy_sha, "--", ".claude/skills/pr-review",

@@ -2,11 +2,11 @@
 
 ## Fixed Runtime
 
-- Primary: `@openai/codex@0.177.4`, model `gpt-6.3-astra`, `model_reasoning_effort = "medium"`, `service_tier = "priority"`.
+- Primary: `@openai/codex@0.177.4`, model `gpt-6.3-astra`, 默认 `model_reasoning_effort = "medium"`、`service_tier = "priority"`。可用 `codex_reasoning_effort`、`codex_service_tier` 覆盖；空字符串表示省略服务等级。
 - Fallback: `@anthropic-ai/claude-code@2.1.346` package wrapper, model `claude-opus-5-5`.
 - `pr-review.yml` installs both CLIs inline instead of through `run-agent`; its versions must equal
   `.github/actions/run-agent/action.yml`, which `scripts/test-agentic-workflow-contract.py` asserts.
-- Reviewer timeouts: 45 minutes each; publisher runs only after reviewer jobs settle.
+- `agent_timeout_minutes` 默认 45 分钟，主备分别计时，包含准备、安装、执行和上传。`setup_timeout_minutes` 默认 13 分钟，步骤上限再加 2 分钟。发布任务等待审查结束。
 
 ## Inputs and Secrets
 
@@ -18,8 +18,8 @@
 - `extra_allowed_tools` comma-separated Claude tool patterns; only normalized repository-relative
   `git -C` plus `diff`, `log`, `show`, `status`, `rev-parse`, `merge-base` or `ls-files`.
 - `setup_script` optional repository-relative path of `[A-Za-z0-9._/-]` characters, read from the PR
-  base SHA. Empty is a no-op; a missing declared file warns and continues. Runs after review inputs are
-  frozen and before CLI installation, bounded by the script's own 13-minute `timeout` with a step-level
+  base SHA. Empty is a no-op; by default a missing declared file warns and continues. Runs after review inputs are
+  frozen and before CLI installation, bounded by the script's own configurable `timeout` with a step-level
   `timeout-minutes: 15` backstop, and with no secret in scope.
 - `ANTHROPIC_API_KEY` required; `ANTHROPIC_BASE_URL` optional.
 - `OPENAI_API_KEY` and `OPENAI_BASE_URL` optional. Codex resolves each independently as
@@ -91,10 +91,11 @@ Only `COMPLETE` is publishable. `INCOMPLETE` is a structured soft failure even w
   findings remain warnings. Consumers must require this check and listen for `ready_for_review`.
 - If neither reviewer succeeds, notification may run but the publisher job ultimately fails.
 - Feishu is best effort and cannot turn a failed review into success or a successful review into failure.
-- `setup_script` runtime failure or its own 13-minute `timeout` is non-fatal: the exit code (124 for a
+- `fail_on_setup_error` 默认为 `false`。开启后已声明脚本缺失、失败或超时均停止该审查任务；主审准备失败不会触发备用审查。
+- By default, `setup_script` runtime failure or its own internal `timeout` is non-fatal: the exit code (124 for a
   timeout) and truncated log tail are appended to the prompt as untrusted data and the reviewer discloses
   the limitation. It alone does not justify `INCOMPLETE` and does not trigger fallback. Path-validation
-  failure fails the reviewer job. The step-level `timeout-minutes: 15` is a wider backstop only; if it
+  failure fails the reviewer job. The default step-level `timeout-minutes: 15` is a wider backstop only; if it
   ever fires, the runner kills the step and the degradation path does not run.
 
 ## Sources of Truth

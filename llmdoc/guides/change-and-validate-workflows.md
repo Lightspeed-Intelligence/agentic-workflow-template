@@ -43,6 +43,10 @@ bash -n scripts/init.sh scripts/status.sh scripts/update-all.sh
 actionlint .github/workflows/*.yml
 python3 scripts/test-pr-review-contract.py
 python3 scripts/test-agentic-workflow-contract.py
+python3 -B scripts/test-agentic-options.py
+python3 -B scripts/test-agent-config.py
+python3 -B scripts/test-llmdoc-publish.py
+python3 -B scripts/test-check-pr.py
 ```
 
 If the repository-wide command exposes a pre-existing baseline warning, prove that the changed
