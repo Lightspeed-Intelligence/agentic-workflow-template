@@ -113,6 +113,10 @@ esac
 # 解析为绝对路径：执行时会先 cd 到 repo_dir，相对路径会失效。
 hook="$(cd "$source_dir" && pwd)/$script_path"
 if [[ ! -f "$hook" ]]; then
+  if [[ "${FAIL_ON_SETUP_ERROR:-false}" == true ]]; then
+    echo "::error::Declared setup script is missing: $script_path"
+    exit 1
+  fi
   echo "::warning::可信来源中不存在 $script_path，跳过环境准备"
   {
     printf '\n环境准备: 已声明 %s，但可信来源中不存在该文件，未执行任何准备步骤。\n' "$script_path"
@@ -151,6 +155,12 @@ fi
 # 执行失败不终止任务：让 Agent 在降级环境下继续工作并披露限制，比让整条链路失败、
 # 最终一条结论都产出不了要好。脚本自身的超时也走这条路径，此时准备工作只是未完成，
 # 已写入的 GITHUB_ENV/GITHUB_PATH 与半装好的依赖仍然存在。
+if [[ "${FAIL_ON_SETUP_ERROR:-false}" == true ]]; then
+  assert_clean_worktree after-failure
+  echo "::error::Setup failed (exit $hook_status); model execution is disabled"
+  exit 1
+fi
+
 echo "::warning::环境准备脚本以退出码 $hook_status 结束，任务继续但验证能力可能受限"
 {
   printf '\n环境准备: 执行 %s 时以退出码 %s 结束，准备未完成。\n' "$script_path" "$hook_status"
