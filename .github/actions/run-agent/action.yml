@@ -15,6 +15,14 @@ inputs:
     description: Provider base URL
     required: false
     default: ""
+  codex_reasoning_effort:
+    description: Codex reasoning effort
+    required: false
+    default: medium
+  codex_service_tier:
+    description: Codex service tier; empty leaves it unset
+    required: false
+    default: ""
   workspace:
     description: Absolute consumer repository path
     required: true
@@ -64,6 +72,8 @@ runs:
       env:
         PROVIDER: ${{ inputs.provider }}
         MODEL: ${{ inputs.model }}
+        CODEX_EFFORT: ${{ inputs.codex_reasoning_effort }}
+        CODEX_TIER: ${{ inputs.codex_service_tier }}
         API_KEY: ${{ inputs.api_key }}
         BASE_URL: ${{ inputs.base_url }}
         CONSUMER_WORKSPACE: ${{ inputs.workspace }}
@@ -91,10 +101,17 @@ runs:
               */v1) ;;
               *) endpoint="$endpoint/v1" ;;
             esac
+            case "$CODEX_EFFORT" in low|medium|high|xhigh) ;; *) exit 2 ;; esac
+            case "$CODEX_TIER" in
+              '') tier_line='' ;;
+              priority) tier_line='service_tier = "priority"' ;;
+              *) exit 2 ;;
+            esac
             cat > "$CODEX_HOME/config.toml" <<EOF
         model = "$MODEL"
         model_provider = "gateway"
-        model_reasoning_effort = "medium"
+        model_reasoning_effort = "$CODEX_EFFORT"
+        $tier_line
 
         [model_providers.gateway]
         name = "gateway"

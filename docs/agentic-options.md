@@ -10,16 +10,40 @@ with:
   fail_on_blocker: false
   restore_setup_caches: true
   setup_script: .github/agentic/setup.sh
+  fail_on_setup_error: true
 ```
 
-前三项仅用于 `pr-review.yml`。后两项也可以单独用于 `question`、`issue-dispatch`、`implement` 和 `update-llmdoc`。
+前三项仅用于 `pr-review.yml`。其余选项也可以单独用于 `question`、`issue-dispatch`、`implement` 和 `update-llmdoc`。
 
 | 参数 | 默认值 | 含义 |
 | --- | --- | --- |
 | `review_drafts` | `false` | 设为 `true` 时也审查草稿。调用方仍须监听相应事件，建议保留 `ready_for_review`。 |
 | `same_repo_only` | `false` | 设为 `true` 时，仅当 PR 来源仓库等于当前仓库才运行主审、备用和发布任务。来源不可用也跳过，不检出、不通知。允许 fork 不会改变平台的凭据限制。 |
 | `fail_on_blocker` | `true` | 默认发布评论和通知后，阻塞问题使最终检查失败。设为 `false` 仅报告意见，保留结论和计数，执行失败或发布失败仍标红。 |
+| `fail_on_setup_error` | `false` | 开启后，已声明的准备脚本缺失、非零退出或超时会终止当前任务，不调用该任务的模型，主任务准备失败也不触发备用。未声明脚本时仍可运行。 |
 | `restore_setup_caches` | `false` | 开启时两个模型各自在独立 runner 上只读恢复 1–3 组缓存；需要同时指定可信 `setup_script`。 |
+| `setup_timeout_minutes` | `13` | 准备脚本内部时限，整数 1–357 分钟。步骤上限为该值加 2 分钟，默认 15 分钟。 |
+| `agent_timeout_minutes` | `45` 或 `60` | 每个 Agent job 的总时限，整数 1–360 分钟。`implement`、`update-llmdoc` 默认 60，其余默认 45。 |
+| `codex_reasoning_effort` | `medium` | 可选 `low`、`medium`、`high`、`xhigh`。 |
+| `codex_service_tier` | PR 审查 `priority`，其余 `""` | 可设 `priority`，或显式传 `""` 省略 `service_tier`，包括关闭 PR 审查默认的优先服务。 |
+
+## 调整准备时间和模型配置
+
+```yaml
+with:
+  setup_script: .github/agentic/setup.sh
+  fail_on_setup_error: true
+  setup_timeout_minutes: 20
+  agent_timeout_minutes: 60
+  codex_reasoning_effort: high
+  codex_service_tier: priority
+```
+
+这里脚本运行到 20 分钟会收到终止信号。步骤上限为 22 分钟，给清理和记录失败原因留出时间。脚本自身超时按 `fail_on_setup_error` 处理；步骤或 job 到期会由 runner 终止，不能保证执行后续处理。声明了脚本时，job 总时限必须**大于**脚本时限加 2 分钟。
+
+主备任务各自最多运行 60 分钟，包含检出、缓存恢复、准备、CLI 安装、模型执行、处理结果和上传。前面的步骤耗时会压缩后续可用时间，不保证模型能用满剩余分钟数。独立的输入准备、候选校验和发布任务不计入该时限。
+
+两项 `codex_*` 参数只写入 Codex 的顶层配置，不改变 Claude 备用模型。非法值会在模型执行前被拒绝。实际服务等级取决于所用服务是否支持。
 
 ## 复用常规 CI 的缓存
 
@@ -93,7 +117,26 @@ ensure_file() {
 ensure_file "$HOME/.cache/resources/data.bin" https://example.invalid/data.bin '<SHA256>'
 ```
 
-安装脚本按原约定在消费仓库工作区运行。不要改动受跟踪文件或留下未忽略的产物。脚本执行出错或脚本自身超时会把验证限制写入提示词，不会单独触发备用模型。工作区污染或配置错误仍然失败。独立候选验证作业不执行准备脚本，也不恢复这些缓存。
+安装脚本按原约定在消费仓库工作区运行。不要改动受跟踪文件或留下未忽略的产物。默认情况下，脚本执行出错或脚本自身超时会把验证限制写入提示词，不会单独触发备用模型。工作区污染或配置错误仍然失败。独立候选验证作业不执行准备脚本，也不恢复这些缓存。
+
+### 仅要求安装成功，不恢复缓存
+
+```yaml
+with:
+  setup_script: .github/agentic/setup.sh
+  fail_on_setup_error: true
+```
+
+两个模型所在的 runner 都执行准备检查。若主模型执行失败后进入备用任务，而备用任务安装失败，则不运行备用模型，最终任务失败。路径非法、缓存配置非法或准备脚本污染工作区始终是硬错误。
+
+## 文档更新
+
+`update-llmdoc` 在准备阶段检出目标分支，固定 `base_sha` 并将 `since_period` 解析为 `since_epoch`。主备任务分别下载同一份输入，先读 `task.json`，再读 `recent-commits.txt`，只处理清单中的完整提交 SHA。其他历史只用于理解背景，不按执行时刻重新筛选。准备脚本结束后、调用模型前再次检查基线、元数据和文件摘要。文件缺失、不可读或内容变化时停止这次尝试，不能报告 `NO_CHANGES`；清单完整但为空，或文档已同步时才可报告无须修改。
+
+- `update-llmdoc` 不会用新候选覆盖尚未合入本轮固定基线的不同提交，即使原 PR 带有工作流标记。先合并或人工协调旧变更，再从新基线开始。压缩合并或变基可能改变提交 SHA，不能仅凭内容相同判定旧提交已合入。
+- 推送后建 PR 失败时，可以重试发布**同一份已验证产物**。远端 SHA 完全相同且无开放 PR 时补建；远端旧提交已是本轮基线的祖先时也可复用该分支。重新生成候选可能改变 SHA。
+- 如有开放 PR，必须唯一、同仓库、来源分支和目标分支匹配，且工作流标记和远端 head 均通过检查。并发更新分支会使本次发布停止。
+- 仅任务成功且业务状态为 `success`（`READY` 或 `NO_CHANGES`）时发送成功通知。`BLOCKED` 保留 `blocked` 业务状态并发送警告，执行失败也发送警告。通知仍受 `use_feishu_notify` 控制。
 
 ## 如何判断一次运行是否成功
 

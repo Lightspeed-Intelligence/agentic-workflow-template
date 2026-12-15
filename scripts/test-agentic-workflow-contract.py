@@ -208,7 +208,9 @@ def test_fallback_and_artifact_flow() -> None:
             assert '.result_status == "COMPLETE"' in publisher
         backup = job_block(text, fallback)
         assert f"    needs: [{deps}]\n" in backup
-        assert f"    if: always() && !cancelled() && needs.prepare.result == 'success' && {failed}\n" in backup
+        assert (f"    if: always() && !cancelled() && needs.prepare.result == 'success' && {failed}"
+            f" && needs.{primary}.outputs.setup_outcome != 'failure'"
+            f" && (!inputs.fail_on_setup_error || inputs.setup_script == '' || needs.{primary}.outputs.setup_outcome == 'success')\n") in backup
 
         for provider, model in (("codex", "gpt-6.3-astra"), ("claude", "claude-opus-5-5")):
             job = f"{provider}_{role}"
@@ -532,7 +534,7 @@ def test_setup_hook_wiring() -> None:
         # `\n\n` 截断会让空行之后的内容逃过本函数的全部断言。
         steps = re.findall(
             r"      - name: Run repository setup script\n(.*?)"
-            r"(?=^      - name: |^  [A-Za-z0-9_-]+:|\Z)",
+            r"(?=^      - |^  [A-Za-z0-9_-]+:|\Z)",
             text, re.S | re.M,
         )
         assert len(steps) == 2, name
@@ -551,7 +553,8 @@ def test_setup_hook_wiring() -> None:
             # 模型密钥的后续步骤，破坏「Agent 进程不接收 GitHub/PAT 凭据」不变量。
             assert "secrets." not in step, (name, step)
             # 步骤级兜底必须挂在这个步骤上，而不是文件里任意位置。
-            assert "timeout-minutes: 15" in step, name
+            assert "timeout-minutes: ${{ fromJSON(steps.options.outputs.setup_step) }}" in step, name
+            assert "SETUP_HOOK_TIMEOUT: ${{ inputs.setup_timeout_minutes }}m" in step, name
             # 断言完整参数序列。只查存在性时，把 SOURCE_DIR 与 REPO_DIR 换位、或给
             # PROMPT_FILE 换成不会被读取的路径，都能通过而语义已被改坏。
             assert re.search(
@@ -707,33 +710,38 @@ def test_model_ids_are_consistent() -> None:
     assert f'model = "{codex_model}"' in pr_review
     assert f"--model {claude_model}" in pr_review
 
-    # 未显式设置时推理强度跟随模型目录的默认值，换模型会悄悄改变它（gpt-6.3-astra 默认 low）。
-    # 只匹配这一行不够：键若落进 [model_providers.gateway] 表，Codex 只打印一条 warning 就忽略它。
-    # 所以把 heredoc 交给 bash 渲染出实际的 config.toml，再按 TOML 语义断言它位于顶层。
     action = sources["run-agent/action.yml"]
     for name, text in (("run-agent/action.yml", action), ("pr-review.yml", pr_review)):
-        start = text.index('cat > "$CODEX_HOME/config.toml" <<EOF\n')
-        body_start = start + len('cat > "$CODEX_HOME/config.toml" <<EOF\n')
-        body = text[body_start:text.index("EOF\n", body_start)]
-        lines = body.splitlines()
-        indent = min(len(line) - len(line.lstrip()) for line in lines if line.strip())
-        heredoc = "\n".join(line[indent:] for line in lines) + "\n"
-        # 渲染时未注入的变量会取默认值，"${X:-medium}" 能骗过下面的 TOML 断言；
-        # 所以在原始 heredoc 上要求恰好一行、且是不含展开的字面量。
-        assert re.findall(r"^model_reasoning_effort = (.*)$", heredoc, re.M) == ['"medium"'], (name, heredoc)
-        rendered = run(
-            ["bash", "-c", 'cat <<EOF\n' + heredoc + 'EOF\n'],
-            env={"PATH": "/usr/bin:/bin", "MODEL": codex_model, "endpoint": "https://gateway.invalid/v1",
-                 "BASE_URL": "https://gateway.invalid"},
-        ).stdout
-        config = tomllib.loads(rendered)
-        assert config.get("model_reasoning_effort") == "medium", (name, config)
-        assert config.get("model") == codex_model, (name, config)
-        for table, values in config.items():
-            if isinstance(values, dict):
-                for nested in values.values():
-                    assert not (isinstance(nested, dict) and "model_reasoning_effort" in nested), (name, table)
-                assert "model_reasoning_effort" not in values, (name, table)
+        assert text.count("CODEX_EFFORT: ${{ inputs.codex_reasoning_effort }}") == 1, name
+        assert text.count("CODEX_TIER: ${{ inputs.codex_service_tier }}") == 1, name
+        body, = [block for block in embedded_run_blocks(text) if 'export CODEX_HOME=' in block]
+        script = body[body.index('export CODEX_HOME='):body.index("\nEOF\n") + len("\nEOF\n")]
+        assert re.findall(r"^model_reasoning_effort = (.*)$", script, re.M) == ['"$CODEX_EFFORT"'], name
+        for effort in ("medium", "low", "high", "xhigh", "", "other", "high\n"):
+            for tier in ("", "priority", "other", "priority\n"):
+                with tempfile.TemporaryDirectory() as tmp:
+                    endpoint = "https://gateway.invalid/v1/"
+                    result = run(["bash", "-eu", "-c", script], cwd=Path(tmp), check=False, env={
+                        "RUNNER_TEMP": tmp, "PATH": "/usr/bin:/bin", "MODEL": codex_model,
+                        "BASE_URL": endpoint, "OPENAI_BASE_URL": endpoint,
+                        "CODEX_EFFORT": effort, "CODEX_TIER": tier,
+                    })
+                    path = Path(tmp) / "codex-home/config.toml"
+                    if effort not in {"low", "medium", "high", "xhigh"} or tier not in {"", "priority"}:
+                        assert result.returncode != 0 and not path.exists(), (name, effort, tier)
+                        continue
+                    assert result.returncode == 0, name
+                    config = tomllib.loads(path.read_text())
+                    assert config["model"] == codex_model and config["model_provider"] == "gateway", name
+                    assert config["model_reasoning_effort"] == effort, name
+                    assert config.get("service_tier", "") == tier and ("service_tier" in config) == bool(tier), name
+                    gateway = config["model_providers"]["gateway"]
+                    assert gateway["base_url"] == endpoint.rstrip("/") and gateway["wire_api"] == "responses", name
+                    tables = [v for v in config.values() if isinstance(v, dict)]
+                    while tables:
+                        table = tables.pop()
+                        assert not {"model_reasoning_effort", "service_tier"}.intersection(table), name
+                        tables.extend(v for v in table.values() if isinstance(v, dict))
 
     # config.toml 之外，exec 的 -c/--config/--profile/-m 也能覆盖模型和推理强度（CLI 参数优先于
     # config）。固定两处 exec 的完整参数序列，任何新增参数都必须先更新这里。

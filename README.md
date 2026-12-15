@@ -132,7 +132,16 @@ inputs:
 # 五个 workflow 都接受可选的环境准备脚本；留空则不执行。
 inputs:
   setup_script: .github/pr-review-setup.sh
+  fail_on_setup_error: false  # 设为 true 时，准备失败即停止，不执行模型
+  setup_timeout_minutes: 20
+  agent_timeout_minutes: 60
+  codex_reasoning_effort: high
+  codex_service_tier: priority
 ```
+
+上例是自定义配置。`agent_timeout_minutes` 包括检出、准备、CLI 安装、模型执行和上传，主备分别计时。`question`、`issue-dispatch`、`pr-review` 默认各 45 分钟；`implement` 和 `update-llmdoc` 默认各 60 分钟。详见[参数范围和默认值](docs/agentic-options.md)。
+
+`update-llmdoc` 只在准备阶段解析一次 `since_period`。主备读取同一目标分支、基线和提交清单；清单缺失或校验失败不视为没有变更。
 
 ### 环境准备脚本
 
@@ -150,8 +159,10 @@ pr-review:
 ```
 
 五个 workflow 各有一个同名 `setup_script` 输入，可以指向同一个脚本，也可以为分析类
-任务指向更轻量的脚本。行为分三种情况：留空时不执行任何内容；声明了路径但可信来源中
+任务指向更轻量的脚本。默认行为分三种情况：留空时不执行任何内容；声明了路径但可信来源中
 没有该文件时打警告后继续；文件存在时执行它。
+
+如果准备步骤是运行的必要条件，在调用方的 `with` 中设置 `fail_on_setup_error: true`。此时已声明的脚本缺失、非零退出或超时都会使任务失败；主任务准备失败时不会启动备用模型。未声明脚本时仍跳过准备。启用缓存时仍需有效的准备脚本。
 
 脚本的读取来源是可信的：`pr-review` 从 PR 的 base commit 读取，其余四个从事件已固定
 的消费者 checkout 读取。这样当前 PR 无法通过修改脚本本身影响准备过程。但脚本读取的
@@ -166,11 +177,11 @@ pr-review:
 
 - 路径必须是 `[A-Za-z0-9._/-]` 组成的规范化仓库相对路径。绝对路径、`..`、`./`、
   `//` 和换行符都会让 job 失败，这属于配置错误，应当立刻暴露。
-- 准备脚本自身限时 13 分钟，步骤级 `timeout-minutes: 15` 作为更宽的兜底。之所以由脚本
+- 准备脚本由 `setup_timeout_minutes` 限时，默认 13 分钟。步骤另留 2 分钟（默认 `timeout-minutes: 15`）。之所以由脚本
   自己限时：步骤级超时会让 runner 直接杀掉进程树并判定步骤失败，降级逻辑没有机会运行。
-  脚本内限时则把超时变成普通的非零退出码，和执行失败走同一条披露路径。超时后已写入的
+  脚本内限时则把超时变成普通的非零退出码，和执行失败走同一条处理路径。默认模式下，超时后已写入的
   `PATH`、环境变量和已装好的部分依赖仍然保留，Agent 会收到「准备未完成」的说明。
-- 执行失败不终止任务。退出码和日志末尾会作为不可信数据交给 Agent，由它在结论中说明
+- 默认情况下执行失败不终止任务。退出码和日志末尾会作为不可信数据交给 Agent，由它在结论中说明
   哪些验证没能进行。`review_status=INCOMPLETE` 的判定标准不变，环境受限不足以单独
   触发它。
 - **准备脚本的产物必须被 `.gitignore` 覆盖**，否则 job 失败。五个 workflow 都会比对准备
@@ -188,7 +199,7 @@ pr-review:
   消费仓库可选的 `.github/agentic/validate.sh` 仍然只能使用 runner 预装的工具链。
   这是有意为之：validator 的职责是在未经审查的候选提交上把关，不宜在其中准备环境。
 
-五个 workflow 都优先使用 Codex + `gpt-6.3-astra`，推理强度为 `medium`。进程失败、输出格式不符、
+五个 workflow 都优先使用 Codex + `gpt-6.3-astra`，推理强度默认为 `medium`。仅 PR 审查默认设置 `priority`，其余默认不指定服务等级。进程失败、输出格式不符、
 返回 `INCOMPLETE` 或候选提交未通过校验时，由 Claude Code + `claude-opus-5-5` 在新 runner 中接手。
 有效的 `BLOCKED` / `NO_CHANGES` 是业务结果，不触发 fallback。
 
@@ -206,7 +217,7 @@ PR 审查评论同样由单独的发布 job 校验结构化结果后代发。Cod
 PR 审查规范由 reusable workflow 所在的 template 仓库以固定 commit 提供；
 调用方仓库无需复制 reviewer policy。完整审查规范集中在单个 `pr-review/SKILL.md`
 中；调用方 base checkout 只用于获取可选的历史审查准备脚本和环境准备脚本，
-缺失时分别安全降级为完整审查和不执行准备。
+默认情况下，缺失时分别降级为完整审查和不执行准备。
 
 核心链路通用规则直接维护在共享 `pr-review/SKILL.md`，所有调用方使用同一固定版本，
 无需新增仓库、组织变量或业务规则文件。依据当前代码、接口契约和仓库已有文档，检查入口
@@ -355,6 +366,8 @@ Agent 不接收该 token，也不自行查询评论。仅当前序 review 没有
 ```
 
 ## 分支命名
+
+文档自动化分支有未合入本轮基线的其他提交时，发布器会保留原分支和 PR 并报错。具体重试和通知规则见[文档更新](docs/agentic-options.md#文档更新)。
 
 - Issue 实现: `agentic/issue-{issue_number}`
 - llmdoc 更新: `agentic/update-llmdoc-{target_branch}`

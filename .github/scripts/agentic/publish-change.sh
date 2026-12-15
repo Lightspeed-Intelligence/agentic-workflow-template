@@ -84,25 +84,62 @@ if [[ "$outcome" == READY ]]; then
     exit 1
   fi
 
-  existing_pr=$(gh pr list --repo "$repository" --state open --head "$branch" \
-    --json number,url,body --limit 1)
-  existing_pr_number=$(jq -r '.[0].number // empty' <<< "$existing_pr")
-  existing_remote_sha=$(git -C "$publish_repo" ls-remote --heads origin "refs/heads/$branch" | awk '{print $1}')
+  if [[ "$mode" == update-llmdoc ]]; then
+    # A lease protects against concurrent pushes, not a pending candidate observed before the push.
+    remote_ref="refs/heads/$branch"
+    remote_head() {
+      git -C "$publish_repo" ls-remote --heads origin "$remote_ref" | awk '{print $1}'
+    }
+    existing_remote_sha=$(remote_head)
+    if [[ -n "$existing_remote_sha" && "$existing_remote_sha" != "$candidate_sha" ]] &&
+       ! git -C "$publish_repo" merge-base --is-ancestor "$existing_remote_sha" "$base_sha" 2>/dev/null; then
+      echo "::error::Refusing to replace $branch at $existing_remote_sha: not merged into frozen base $base_sha. Merge or reconcile the pending changes first."
+      exit 1
+    fi
 
-  if [[ -n "$existing_remote_sha" && -z "$existing_pr_number" ]]; then
-    echo "::error::Refusing to overwrite $branch because it has no workflow-owned open PR"
-    exit 1
-  fi
-  if [[ -n "$existing_pr_number" ]]; then
-    jq -e --arg marker "$pr_marker" '.[0].body | contains($marker)' <<< "$existing_pr" > /dev/null
-  fi
-
-  if [[ -n "$existing_remote_sha" ]]; then
-    git -C "$publish_repo" push origin \
-      --force-with-lease="refs/heads/$branch:$existing_remote_sha" \
-      "$candidate_sha:refs/heads/$branch"
+    # Inspect all possible targets before reusing a branch. Two results already mean ambiguity.
+    existing_pr=$(gh pr list --repo "$repository" --state open --head "$branch" --limit 2 \
+      --json number,url,body,baseRefName,headRefName,headRefOid,isCrossRepository)
+    if ! jq -e --arg marker "$pr_marker" --arg base "$base_ref" --arg branch "$branch" \
+        --arg sha "$existing_remote_sha" '
+      type == "array" and (length == 0 or (length == 1 and $sha != "" and
+        (.[0] | .isCrossRepository == false and .baseRefName == $base and
+          .headRefName == $branch and .headRefOid == $sha and
+          (.number | type == "number" and . > 0 and floor == .) and
+          (.body | split("\n") | index($marker) != null))))
+    ' <<< "$existing_pr" > /dev/null; then
+      echo "::error::Expected at most one matching workflow-owned PR for $branch targeting $base_ref with the observed head"
+      exit 1
+    fi
+    existing_pr_number=$(jq -r '.[0].number // empty' <<< "$existing_pr")
+    # An empty expected value requires the branch not to exist. A retry can repair a failed create.
+    git -C "$publish_repo" push origin --force-with-lease="$remote_ref:$existing_remote_sha" \
+      "$candidate_sha:$remote_ref"
+    if [[ "$(remote_head)" != "$candidate_sha" ]]; then
+      echo "::error::Branch $branch changed during publication; refusing to create or edit a PR"
+      exit 1
+    fi
   else
-    git -C "$publish_repo" push origin "$candidate_sha:refs/heads/$branch"
+    existing_pr=$(gh pr list --repo "$repository" --state open --head "$branch" \
+      --json number,url,body --limit 1)
+    existing_pr_number=$(jq -r '.[0].number // empty' <<< "$existing_pr")
+    existing_remote_sha=$(git -C "$publish_repo" ls-remote --heads origin "refs/heads/$branch" | awk '{print $1}')
+
+    if [[ -n "$existing_remote_sha" && -z "$existing_pr_number" ]]; then
+      echo "::error::Refusing to overwrite $branch because it has no workflow-owned open PR"
+      exit 1
+    fi
+    if [[ -n "$existing_pr_number" ]]; then
+      jq -e --arg marker "$pr_marker" '.[0].body | contains($marker)' <<< "$existing_pr" > /dev/null
+    fi
+
+    if [[ -n "$existing_remote_sha" ]]; then
+      git -C "$publish_repo" push origin \
+        --force-with-lease="refs/heads/$branch:$existing_remote_sha" \
+        "$candidate_sha:refs/heads/$branch"
+    else
+      git -C "$publish_repo" push origin "$candidate_sha:refs/heads/$branch"
+    fi
   fi
 
   jq -r '.pr_body' "$result" > "$RUNNER_TEMP/pr-body.md"

@@ -9,7 +9,7 @@ Allow deep local code analysis while preventing model-driven processes from writ
 ```text
 pull_request event
   -> deterministic preparation: authenticate structured Bot history, select full/incremental range
-  -> optional base-pinned setup_script: self-bounded 13m, non-fatal, disclosed in the prompt
+  -> optional base-pinned setup_script: self-bounded (default 13m), non-fatal by default
   -> codex_review: read-only token, full local execution, gpt-6.3-astra
   -> on process/schema/soft failure: independent claude_review, read-only token, claude-opus-5-5
   -> one-day structured artifact
@@ -65,7 +65,7 @@ has full local access and the input cannot grant GitHub credentials.
 
 `setup_script` accepts only a normalized repository-relative path of `[A-Za-z0-9._/-]` characters.
 The value reaches shell through `env:` and is never interpolated into shell source. Validation failure
-is a configuration error and fails the job; runtime failure is an environment condition and does not.
+is a configuration error and fails the job; runtime failure stops review only with `fail_on_setup_error: true`.
 
 ## Review and Artifact Invariants
 
@@ -95,10 +95,10 @@ is a configuration error and fails the job; runtime failure is an environment co
 - A base-pinned `setup_script` blocks the current PR from editing the script itself, but the script still
   reads PR-head data: `pip install -r requirements.txt` executes a dependency's `setup.py` and `mvn`
   executes the head `pom.xml`. The pinned source removes one direct injection path; it is not a boundary.
-- `setup_script` failure is deliberately non-fatal so a missing runtime degrades disclosure instead of
+- `setup_script` failure is non-fatal by default so a missing runtime degrades disclosure instead of
   producing no review at all. A reviewer therefore may report on a partially prepared environment.
-  The script bounds itself with `timeout` (13m) so a timeout becomes an ordinary non-zero exit that
-  reuses the disclosure path; the step-level `timeout-minutes: 15` is only a wider backstop, because a
+  The script bounds itself with `timeout` (default 13m) so a timeout becomes an ordinary non-zero exit that
+  reuses the disclosure path; the step-level limit (`setup_timeout_minutes` + 2, default `timeout-minutes: 15`) is only a wider backstop, because a
   step-level timeout kills the process tree and would skip the degradation branch entirely. Either way
   already-written `PATH`/env values and half-installed dependencies remain in place.
 

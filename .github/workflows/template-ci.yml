@@ -33,6 +33,8 @@ jobs:
       - name: Test optional workflow features and local PR checks
         run: |
           python3 -B scripts/test-agentic-options.py
+          python3 -B scripts/test-agent-config.py
+          python3 -B scripts/test-llmdoc-publish.py
           python3 -B scripts/test-check-pr.py
 
   issue-dispatch:

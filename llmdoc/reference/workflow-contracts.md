@@ -39,7 +39,7 @@ revision; after updating a moving ref, use a fresh matching event/run to consume
 - Optional: `ANTHROPIC_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `FEISHU_WEBHOOK_TOKEN`.
 - Every Codex job resolves optional `OPENAI_API_KEY` and `OPENAI_BASE_URL` independently, falling back
   per field to the corresponding `ANTHROPIC_*` secret, and uses `gpt-6.3-astra` with an explicit
-  `model_reasoning_effort = "medium"`. Every Claude fallback uses
+  `model_reasoning_effort = "medium"` by default. Every Claude fallback uses
   `claude-opus-5-5` and receives only `ANTHROPIC_*`.
 - `PAT_TOKEN` is for private-submodule checkout and, in code-writing workflows, the isolated publisher.
   Checkouts disable credential persistence and Agent processes never receive PAT or GitHub tokens.
@@ -78,15 +78,23 @@ immutable template commit. Consumers do not copy these files. Runtime authoring 
 following commit advances all workflow refs. Both contract tests require one 40-character ref per
 workflow and byte-for-byte equality between every pinned runtime path and the current tree.
 
+## 文档分支与通知
+
+`update-llmdoc` 只向不存在的分支、同一候选 SHA 或旧 head 已包含在本轮固定基线中的分支发布，并使用精确的 `--force-with-lease`。同一候选可补建 PR；已有开放 PR 必须唯一且通过标记、来源仓库、分支和 SHA 校验。`implement` 不使用该复用策略。文档通知要求作业结果与发布状态均为 `success`；`blocked` 或执行失败为 `warning`。
+
 ## Environment Setup Hook
 
+五个工作流在主备任务开始时检查参数。`setup_timeout_minutes` 为 1–357 的整数，`agent_timeout_minutes` 为 1–360 的整数。声明脚本时，后者必须大于前者加 2。`codex_reasoning_effort` 允许 `low`、`medium`、`high`、`xhigh`，默认 `medium`；`codex_service_tier` 允许 `priority` 或空字符串，仅 PR 审查默认 `priority`。空值不写入 TOML。详见[调用示例](../../docs/agentic-options.md)。
+
+五个工作流均支持 `fail_on_setup_error`（默认 `false`）。设为 `true` 时，已声明的脚本缺失、非零退出或超时会使准备步骤失败，不运行该模型；主任务准备失败也不会触发备用。未声明脚本时保持空操作。
+
 Every workflow accepts optional `setup_script`, a normalized repository-relative path of
-`[A-Za-z0-9._/-]` characters. Empty is a no-op; a missing declared file warns and continues; an
-existing file runs bounded by the script's own 13-minute `timeout` (step-level `timeout-minutes: 15` is
+`[A-Za-z0-9._/-]` characters. Empty is a no-op; by default a missing declared file warns and continues; an
+existing file runs bounded by the script's default 13-minute `timeout` (default step-level `timeout-minutes: 15` is
 a wider backstop) with no secret in its environment.
 
 `pr-review` reads it from the PR base SHA through `.trusted-base`; the other four read it from the
-event-pinned consumer checkout. Runtime failure appends the exit code and truncated log tail to the
+event-pinned consumer checkout. By default, runtime failure appends the exit code and truncated log tail to the
 prompt as untrusted data and does not fail the job or change `INCOMPLETE`/`READY` validation.
 Path-validation failure fails the job. Every workflow rejects dirty state the hook itself introduced, so
 setup artifacts must be gitignored. The check diffs `git status` porcelain lines against a baseline taken

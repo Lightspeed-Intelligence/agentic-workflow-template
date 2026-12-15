@@ -67,8 +67,8 @@ stale or split pin cannot pass CI.
 ## Environment Setup Hook
 
 Every workflow accepts an optional `setup_script` path. Empty means no-op; a declared path missing from
-the trusted source warns and continues; an existing file runs bounded by the script's own 13-minute
-`timeout`, with a step-level `timeout-minutes: 15` as a wider backstop. The script bounds itself because
+the trusted source warns and continues by default; an existing file runs bounded by the script's default 13-minute
+`timeout`, with a default step-level `timeout-minutes: 15` as a wider backstop. The script bounds itself because
 a step-level timeout kills the process tree and would bypass the non-fatal degradation branch.
 
 The script is read from a trusted source — PR base SHA for `pr-review`, the event-pinned consumer
@@ -76,11 +76,19 @@ checkout for the others — so the current change cannot edit the script itself.
 worktree data, so dependency manifests remain an execution path; the pinned source is not a boundary.
 The step receives no secret because it can export `GITHUB_ENV` to later steps holding the model key.
 
-Runtime failure is non-fatal: exit code and truncated log tail are appended to the prompt as untrusted
+主备 Agent 分别按 `agent_timeout_minutes` 计时，检出、准备、CLI 安装、模型执行和上传共用这段时间。准备步骤在 `setup_timeout_minutes` 基础上另留 2 分钟用于清理和记录结果。
+
+启用 `fail_on_setup_error` 后，脚本缺失、非零退出或超时都阻止当前 runner 执行模型。主任务通过 `setup_outcome` 把准备结果传给备用任务，准备失败时不再尝试备用模型。
+
+By default, runtime failure is non-fatal: exit code and truncated log tail are appended to the prompt as untrusted
 data and the Agent discloses which verification it could not perform. Path-validation failure and any dirty
 state the hook itself introduced are configuration errors that fail the job, in every workflow. The check
 compares against a baseline captured before the hook runs, so state that already existed — including
 directories the calling workflow created inside `repo_dir` — is not attributed to the hook.
+
+## 文档输入范围
+
+`update-llmdoc` 的准备任务只解析一次时间下限，在固定基线上生成 `task.json` 和 `recent-commits.txt`，并通过独立的 job 输出传递两份文件的组合摘要。主备各自下载同一产物，执行准备脚本后检查 HEAD、元数据和摘要。两次尝试均以清单为准，不根据当前时间或分支的新提交扩大范围。缺失或损坏的输入不能作为空清单处理。
 
 ## Template Bootstrap
 

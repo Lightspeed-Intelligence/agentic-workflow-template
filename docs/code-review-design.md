@@ -188,6 +188,10 @@ Agent 有完整本地权限，但 runner 只预装通用工具链。需要特定
 自身的编译与测试，捕获「声明了输出但没有下游读取」「配置缺少必需键」这类只在编译期
 暴露的问题。
 
+主审和备用审查各自使用 `agent_timeout_minutes`（默认 45 分钟），包括安装和上传。准备脚本内部时限由 `setup_timeout_minutes` 指定，步骤额外留 2 分钟。主审使用 `codex_reasoning_effort` 和 `codex_service_tier`，默认分别为 `medium` 和 `priority`。参见[工作流的可选配置](agentic-options.md)。
+
+若安装是必要条件，设置 `fail_on_setup_error: true`。已声明的脚本缺失、失败或超时时，不执行该任务的模型，也不会因主任务准备失败而切换到备用模型。以下说明为默认行为。
+
 脚本从 PR 的 base commit 读取，当前 PR 无法修改它。但它读取的数据来自 head 工作树，
 `pip install -r requirements.txt` 会执行依赖包的 `setup.py`，所以这个来源限制只阻断
 一类直接注入，不是安全边界。审查器本来就会执行 head 里的项目代码，增加准备脚本没有
