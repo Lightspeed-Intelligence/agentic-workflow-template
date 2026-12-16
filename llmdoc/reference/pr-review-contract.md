@@ -46,6 +46,10 @@ reviewer/model     codex/gpt-6.3-astra | claude/claude-opus-5-5
 `COMMENT` requires critical and important zero; suggestions may be zero for an open question.
 Only `COMPLETE` is publishable. `INCOMPLETE` is a structured soft failure even when the Agent process exits zero.
 
+## 阻塞问题的判定
+
+主备模型均按固定版本 `pr-review/SKILL.md` 的「严重度与计数」复核所有专项建议。BLOCKER 须在 `comment_body` 说明触发条件及共同成立的依据、实际影响、现有保护不足之处和合入前必须修复的理由。不能仅按条件数量或理论最坏后果定级。极端组合下会自行恢复的轻微影响不报告；罕见但有证据的严重损失仍可阻塞。发布器按原有计数和结论校验，不解析自然语言证据。
+
 ## Review Range and History
 
 - 发布作业按仓库、PR 和 head SHA 串行化。遍历整个 PR 的评论，只更新末行含同一 head 且身份、格式有效的最新机器人评论。新 head 单独发布，保留增量审查所需的 v1 标记。
