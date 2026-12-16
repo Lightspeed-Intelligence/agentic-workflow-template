@@ -160,7 +160,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: Lightspeed-Intelligence/agentic-workflow-template
-          ref: f03dd3ab77ef6bd69c1dc9897283e71b6f933f3d
+          ref: 4932764d5c06d86e6fa3bab49468d603c923d4c7
           path: runtime
           sparse-checkout: |
             .github/actions/run-agent
@@ -331,7 +331,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: Lightspeed-Intelligence/agentic-workflow-template
-          ref: f03dd3ab77ef6bd69c1dc9897283e71b6f933f3d
+          ref: 4932764d5c06d86e6fa3bab49468d603c923d4c7
           path: runtime
           sparse-checkout: |
             .github/actions/run-agent
@@ -528,7 +528,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: Lightspeed-Intelligence/agentic-workflow-template
-          ref: f03dd3ab77ef6bd69c1dc9897283e71b6f933f3d
+          ref: 4932764d5c06d86e6fa3bab49468d603c923d4c7
           path: runtime
           sparse-checkout: .github/actions/feishu-notify
           sparse-checkout-cone-mode: false

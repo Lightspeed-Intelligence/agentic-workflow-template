@@ -715,6 +715,37 @@ def test_checkout_credentials(workflow: str, caller: str) -> None:
     assert caller.count('PAT_TOKEN: ${{ secrets.PAT_TOKEN }}') == 4
 
 
+def test_severity_instructions(workflow: str) -> None:
+    policy = (ROOT / ".claude/skills/pr-review/SKILL.md").read_text()
+    grading = policy.split("## 严重度与计数\n", 1)[1].split("\n## ", 1)[0]
+    for rule in ("所有专项检查", "尝试反驳", "不按条件个数定级", "恢复成本",
+                 "不报告", "自动恢复", "重复扣款", "不可逆数据丢失"):
+        assert rule in grading, rule
+    blocker = policy.split("### 阻塞问题 (N)", 1)[1].split("### 重要建议", 1)[0]
+    for field in ("触发与证据", "影响与保护", "合入前必须修复"):
+        assert field in blocker, field
+
+    prompts = []
+    for job in ("codex_review", "claude_review"):
+        body = extract_step_run(job_block(workflow, job), "Prepare trusted review inputs")
+        start = body.index('cat > "$RUNNER_TEMP/review-prompt.txt"')
+        script = body[start:body.index("\nPROMPT_EOF", start)] + "\nPROMPT_EOF\n"
+        script = script.replace("${{ github.repository }}", "example/repo").replace(
+            "${{ github.event.pull_request.number }}", "17")
+        with tempfile.TemporaryDirectory() as tmp:
+            run(["bash", "-eu", "-c", script], cwd=Path(tmp), env={
+                "PATH": os.environ["PATH"], "RUNNER_TEMP": tmp, "GITHUB_WORKSPACE": tmp,
+            })
+            text = (Path(tmp) / "review-prompt.txt").read_text()
+            assert f"{tmp}/.trusted-policy/.claude/skills/pr-review/SKILL.md" in text, job
+            rules = text.split("严重度复核:", 1)[1].split("输出要求:", 1)[0]
+            for term in ("严重度与计数", "尝试反驳", "同时成立", "实际后果", "保护为何不足",
+                         "合入前修复", "不按条件个数", "仍可阻塞", "不报告"):
+                assert term in rules, (job, term)
+            prompts.append(rules)
+    assert prompts[0] == prompts[1]
+
+
 def test_trusted_policy_source(workflow: str) -> None:
     # 策略与共享运行时来自同一个模板固定版本；该版本号也被 agentic 契约测试逐字节校验。
     refs = re.findall(
@@ -923,6 +954,7 @@ def main() -> None:
     test_model_names(workflow, readme, question_workflow)
     test_checkout_credentials(workflow, caller)
     test_trusted_policy_source(workflow)
+    test_severity_instructions(workflow)
     print("pr-review contract fixtures passed")
 
 
