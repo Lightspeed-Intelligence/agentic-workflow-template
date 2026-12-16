@@ -208,7 +208,7 @@ esac
             self.assertRegex(text, r'\n      fail_on_setup_error:\n        description: [^\n]+\n        type: boolean\n        default: false\n')
             self.assertIn('setup_outcome: ${{ steps.setup.outcome }}', text)
             self.assertIn("outputs.setup_outcome != 'failure'", text)
-            self.assertIn("(!inputs.fail_on_setup_error || inputs.setup_script == '' || needs.codex_", text)
+            self.assertIn("(!inputs.fail_on_setup_error || inputs.setup_script == '' || needs.claude_", text)
             agents = re.findall(r'^  (?:codex|claude)_\w+:\n(.*?)(?=^  [\w-]+:|\Z)', text, re.M | re.S)
             self.assertEqual(len(agents), 2)
             for agent in agents:

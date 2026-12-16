@@ -55,9 +55,9 @@ class Options(unittest.TestCase):
     def test_step_outcomes_and_selection(self):
         for name, (role, final) in ROUTES.items():
             workflow = (WORKFLOWS / f'{name}.yml').read_text()
-            producers = [f'codex_{role}', f'claude_{role}']
+            producers = [f'claude_{role}', f'codex_{role}']
             if role == 'candidate':
-                producers += ['validate_codex', 'validate_claude']
+                producers += ['validate_claude', 'validate_codex']
             for producer in producers:
                 block = job(workflow, producer)
                 self.assertIn("ready: ${{ steps.artifact.outcome == 'success' }}", block)
@@ -66,7 +66,7 @@ class Options(unittest.TestCase):
                     r'^        id: (\w+)\n(.*?)(?=^      - |^  \w+:|\Z)', block, re.S | re.M)}
                 self.assertIn('uses: actions/upload-artifact@', steps['artifact'])
                 self.assertIn('if-no-files-found: error', steps['artifact'])
-                if 'codex' in producer:
+                if 'claude' in producer:
                     chain = (['install', 'run_review'] if role == 'review' else
                              ['execute'] if producer.startswith('validate_') else ['execute', 'normalize'])
                     for i, key in enumerate([*chain, 'artifact']):
@@ -107,8 +107,8 @@ class Options(unittest.TestCase):
         for name, (role, _) in ROUTES.items():
             text = (WORKFLOWS / f'{name}.yml').read_text()
             self.assertRegex(text, r'\n      restore_setup_caches:\n        description: [^\n]+\n        type: boolean\n        default: false')
-            primary = job(text, f'codex_{role}')
-            backup = job(text, f'claude_{role}')
+            primary = job(text, f'claude_{role}')
+            backup = job(text, f'codex_{role}')
             plan = primary[primary.index('      - &cache_plan'):primary.index('      - name: Run repository setup script')]
             source = '.trusted-base' if name == 'pr-review' else 'consumer'
             self.assertIn(f'SOURCE: {source}\n', plan)
@@ -131,7 +131,7 @@ class Options(unittest.TestCase):
         self.assertEqual(len(plans), 1)
 
     def test_trusted_cache_manifest(self):
-        script = step_script(job(REVIEW, 'codex_review'), 'Read trusted cache plan')
+        script = step_script(job(REVIEW, 'claude_review'), 'Read trusted cache plan')
         with tempfile.TemporaryDirectory() as d:
             tmp = Path(d)
             base = tmp / '.trusted-base'
@@ -171,7 +171,7 @@ class Options(unittest.TestCase):
             check(json.dumps(groups[:1]), ok=True)
 
     def test_cache_roots_and_keys(self):
-        script = step_script(job(REVIEW, 'codex_review'), 'Read trusted cache plan')
+        script = step_script(job(REVIEW, 'claude_review'), 'Read trusted cache plan')
         runtime = ROOT / '.github/scripts/agentic/cache-plan.py'
         plan = runpy.run_path(str(runtime))
         self.assertEqual(plan['iso_week'](datetime(2021, 1, 1, tzinfo=timezone.utc)), '2020-W53')

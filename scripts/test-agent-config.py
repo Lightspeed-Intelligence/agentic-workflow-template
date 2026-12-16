@@ -67,7 +67,7 @@ class Workflow(unittest.TestCase):
                                 ('TIER', 'codex_service_tier')]:
                 self.assertIn(var + ': ${{ inputs.' + source + ' }}', primary)
             if name != 'pr-review':
-                codex = primary.split('provider: codex\n')[1].split('\n      - ', 1)[0]
+                codex = backup.split('provider: codex\n')[1].split('\n      - ', 1)[0]
                 for key in ('codex_reasoning_effort', 'codex_service_tier'):
                     self.assertIn(key + ': ${{ inputs.' + key + ' }}', codex)
             script = step_script(primary, '- &agent_options')

@@ -10,8 +10,8 @@ Allow deep local code analysis while preventing model-driven processes from writ
 pull_request event
   -> deterministic preparation: authenticate structured Bot history, select full/incremental range
   -> optional base-pinned setup_script: self-bounded (default 13m), non-fatal by default
-  -> codex_review: read-only token, full local execution, gpt-6.3-astra
-  -> on process/schema/soft failure: independent claude_review, read-only token, claude-opus-5-5
+  -> claude_review: 只读权限，完整本地执行权限，claude-opus-5-5
+  -> 主审进程、结构校验或产物上传失败：独立的 codex_review，只读权限，gpt-6.3-astra
   -> one-day structured artifact
   -> publish: deterministic validation, pull-requests: write, update or create a trusted per-head comment
   -> optional Feishu notification
