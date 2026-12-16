@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline contract tests for Codex-primary agentic workflows."""
+"""Offline contract tests for Claude-primary agentic workflows."""
 
 from __future__ import annotations
 
@@ -95,7 +95,7 @@ def test_retired_llmdoc_schedule() -> None:
     }
     for name, condition in gates.items():
         assert f"    if: {condition}" in job_block(workflow, name).splitlines()
-    assert "needs.prepare.result == 'success'" in job_block(workflow, "claude_candidate")
+    assert "needs.prepare.result == 'success'" in job_block(workflow, "codex_candidate")
 
 
 def test_final_job_names() -> None:
@@ -193,15 +193,15 @@ def test_fallback_and_artifact_flow() -> None:
     }
     for name, (role, final) in routes.items():
         text = WORKFLOWS[name].read_text()
-        primary, fallback = f"codex_{role}", f"claude_{role}"
+        primary, fallback = f"claude_{role}", f"codex_{role}"
         publisher = job_block(text, final)
         assert text.index(f"  {primary}:") < text.index(f"  {fallback}:") < text.index(f"  {final}:")
         assert "    needs: prepare\n" in job_block(text, primary)
         failed = f"needs.{primary}.outputs.ready != 'true'"
         deps = f"prepare, {primary}"
         if role == "candidate":
-            failed = f"({failed} || needs.validate_codex.outputs.ready != 'true')"
-            deps += ", validate_codex"
+            failed = f"({failed} || needs.validate_claude.outputs.ready != 'true')"
+            deps += ", validate_claude"
             assert "validated-candidate" in publisher and "publish-change.sh" in publisher
             assert "candidate-codex" not in publisher and "candidate-claude" not in publisher
         else:
@@ -217,6 +217,9 @@ def test_fallback_and_artifact_flow() -> None:
             agent = job_block(text, job)
             assert f"provider: {provider}\n          model: {model}\n" in agent
             assert f"            {provider} {model} {name}\n" in agent
+            invocation = agent.split("uses: ./runtime/.github/actions/run-agent", 1)[1].split("      - name:", 1)[0]
+            assert ("secrets.OPENAI_API_KEY" in invocation) == (provider == "codex")
+            assert ("secrets.OPENAI_BASE_URL" in invocation) == (provider == "codex")
             condition = f"needs.{job}.outputs.ready == 'true'"
             producer = agent
             kind = "result"
@@ -227,7 +230,7 @@ def test_fallback_and_artifact_flow() -> None:
                 assert f"name: {name}-candidate-{provider}\n" in producer
                 condition += f" && needs.validate_{provider}.outputs.ready == 'true'"
                 kind = "validated"
-            if provider == "claude":
+            if provider == "codex":
                 condition = f"{failed} && {condition}"
             artifact = f"name: {name}-{kind}-{provider}\n"
             assert artifact in producer
@@ -571,10 +574,10 @@ def test_setup_hook_wiring() -> None:
         # 在整份 workflow 文本上用 str.index 只会命中主链路那一处，fallback job 的顺序
         # 实际不会被检查。
         primary, fallback = {
-            "question": ("codex_answer", "claude_answer"),
-            "issue-dispatch": ("codex_analyze", "claude_analyze"),
-            "implement": ("codex_candidate", "claude_candidate"),
-            "update-llmdoc": ("codex_candidate", "claude_candidate"),
+            "question": ("claude_answer", "codex_answer"),
+            "issue-dispatch": ("claude_analyze", "codex_analyze"),
+            "implement": ("claude_candidate", "codex_candidate"),
+            "update-llmdoc": ("claude_candidate", "codex_candidate"),
         }[name]
         for job in (primary, fallback):
             block = job_block(text, job)

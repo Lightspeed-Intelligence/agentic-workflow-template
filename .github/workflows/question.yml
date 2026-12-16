@@ -111,8 +111,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  codex_answer:
-    name: Answer with Codex (primary)
+  claude_answer:
+    name: Answer with Claude Code (primary)
     needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.agent_timeout_minutes }}
@@ -260,23 +260,21 @@ jobs:
             "$RUNNER_TEMP/prompt.txt" \
             review
 
-      - name: Answer with Codex
+      - name: Answer with Claude Code
         id: execute
         continue-on-error: true
         uses: ./runtime/.github/actions/run-agent
         with:
-          provider: codex
-          model: gpt-6.3-astra
-          codex_reasoning_effort: ${{ inputs.codex_reasoning_effort }}
-          codex_service_tier: ${{ inputs.codex_service_tier }}
-          api_key: ${{ secrets.OPENAI_API_KEY || secrets.ANTHROPIC_API_KEY }}
-          base_url: ${{ secrets.OPENAI_BASE_URL || secrets.ANTHROPIC_BASE_URL }}
+          provider: claude
+          model: claude-opus-5-5
+          api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          base_url: ${{ secrets.ANTHROPIC_BASE_URL }}
           workspace: ${{ github.workspace }}/consumer
           prompt_file: ${{ runner.temp }}/prompt.txt
           schema_file: ${{ runner.temp }}/result-schema.json
           result_file: ${{ runner.temp }}/raw-result.json
 
-      - name: Normalize Codex result
+      - name: Normalize Claude result
         id: normalize
         if: steps.execute.outcome == 'success'
         continue-on-error: true
@@ -284,15 +282,15 @@ jobs:
           mkdir -p "$RUNNER_TEMP/agent-result"
           bash runtime/.github/scripts/agentic/normalize-answer-result.sh \
             "$RUNNER_TEMP/raw-result.json" "$RUNNER_TEMP/agent-result/result.json" \
-            codex gpt-6.3-astra question
+            claude claude-opus-5-5 question
 
-      - name: Upload Codex answer
+      - name: Upload Claude answer
         id: artifact
         if: steps.normalize.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: question-result-codex
+          name: question-result-claude
           path: ${{ runner.temp }}/agent-result/result.json
           if-no-files-found: error
           overwrite: true
@@ -304,10 +302,10 @@ jobs:
           echo "::warning::Primary attempt did not produce a usable artifact; see the failed step."
           echo "Primary attempt: execution=${{ steps.execute.outcome }}, normalization=${{ steps.normalize.outcome }}, artifact=${{ steps.artifact.outcome }}" >> "$GITHUB_STEP_SUMMARY"
 
-  claude_answer:
-    name: Answer with Claude Code (fallback)
-    needs: [prepare, codex_answer]
-    if: always() && !cancelled() && needs.prepare.result == 'success' && needs.codex_answer.outputs.ready != 'true' && needs.codex_answer.outputs.setup_outcome != 'failure' && (!inputs.fail_on_setup_error || inputs.setup_script == '' || needs.codex_answer.outputs.setup_outcome == 'success')
+  codex_answer:
+    name: Answer with Codex (fallback)
+    needs: [prepare, claude_answer]
+    if: always() && !cancelled() && needs.prepare.result == 'success' && needs.claude_answer.outputs.ready != 'true' && needs.claude_answer.outputs.setup_outcome != 'failure' && (!inputs.fail_on_setup_error || inputs.setup_script == '' || needs.claude_answer.outputs.setup_outcome == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.agent_timeout_minutes }}
     permissions:
@@ -363,7 +361,7 @@ jobs:
           }
           SCHEMA
           cat > "$RUNNER_TEMP/prompt.txt" <<PROMPT
-          Codex 主链路失败。阅读以下可信规范：
+          Claude Code 主链路失败。阅读以下可信规范：
           - $GITHUB_WORKSPACE/runtime/.claude/skills/answer-question/SKILL.md
           - $GITHUB_WORKSPACE/runtime/.claude/skills/github-comment/SKILL.md
 
@@ -375,7 +373,7 @@ jobs:
           代码链接必须使用 task.json 中的 repository 和完整 source_sha。
           PROMPT
 
-      # 与 Codex job 同一处理：输入已冻结，准备脚本只影响验证工具链。
+      # The fallback must prepare its own clean workspace.
       - *cache_plan
       - *restore_0
       - *restore_1
@@ -396,30 +394,32 @@ jobs:
             "$RUNNER_TEMP/prompt.txt" \
             review
 
-      - name: Answer with Claude Code
+      - name: Answer with Codex
         uses: ./runtime/.github/actions/run-agent
         with:
-          provider: claude
-          model: claude-opus-5-5
-          api_key: ${{ secrets.ANTHROPIC_API_KEY }}
-          base_url: ${{ secrets.ANTHROPIC_BASE_URL }}
+          provider: codex
+          model: gpt-6.3-astra
+          codex_reasoning_effort: ${{ inputs.codex_reasoning_effort }}
+          codex_service_tier: ${{ inputs.codex_service_tier }}
+          api_key: ${{ secrets.OPENAI_API_KEY || secrets.ANTHROPIC_API_KEY }}
+          base_url: ${{ secrets.OPENAI_BASE_URL || secrets.ANTHROPIC_BASE_URL }}
           workspace: ${{ github.workspace }}/consumer
           prompt_file: ${{ runner.temp }}/prompt.txt
           schema_file: ${{ runner.temp }}/result-schema.json
           result_file: ${{ runner.temp }}/raw-result.json
 
-      - name: Normalize Claude result
+      - name: Normalize Codex result
         run: |
           mkdir -p "$RUNNER_TEMP/agent-result"
           bash runtime/.github/scripts/agentic/normalize-answer-result.sh \
             "$RUNNER_TEMP/raw-result.json" "$RUNNER_TEMP/agent-result/result.json" \
-            claude claude-opus-5-5 question
+            codex gpt-6.3-astra question
 
-      - name: Upload Claude answer
+      - name: Upload Codex answer
         id: artifact
         uses: actions/upload-artifact@v4
         with:
-          name: question-result-claude
+          name: question-result-codex
           path: ${{ runner.temp }}/agent-result/result.json
           if-no-files-found: error
           overwrite: true
@@ -427,7 +427,7 @@ jobs:
 
   answer:
     name: answer
-    needs: [prepare, codex_answer, claude_answer]
+    needs: [prepare, claude_answer, codex_answer]
     if: always() && needs.prepare.result != 'skipped'
     runs-on: ubuntu-latest
     permissions:
@@ -438,23 +438,23 @@ jobs:
       reviewer: ${{ steps.publish.outputs.reviewer }}
       result_status: ${{ steps.publish.outputs.result_status }}
     steps:
-      - name: Download Codex answer
-        if: needs.codex_answer.outputs.ready == 'true'
-        uses: actions/download-artifact@v4
-        with:
-          name: question-result-codex
-          path: ${{ runner.temp }}/agent-result
-
       - name: Download Claude answer
-        if: needs.codex_answer.outputs.ready != 'true' && needs.claude_answer.outputs.ready == 'true'
+        if: needs.claude_answer.outputs.ready == 'true'
         uses: actions/download-artifact@v4
         with:
           name: question-result-claude
           path: ${{ runner.temp }}/agent-result
 
+      - name: Download Codex answer
+        if: needs.claude_answer.outputs.ready != 'true' && needs.codex_answer.outputs.ready == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: question-result-codex
+          path: ${{ runner.temp }}/agent-result
+
       - name: Validate and publish answer
         id: publish
-        if: needs.codex_answer.outputs.ready == 'true' || needs.claude_answer.outputs.ready == 'true'
+        if: needs.claude_answer.outputs.ready == 'true' || needs.codex_answer.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -511,9 +511,9 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Fail when no answer succeeded
-        if: always() && needs.codex_answer.outputs.ready != 'true' && needs.claude_answer.outputs.ready != 'true'
+        if: always() && needs.claude_answer.outputs.ready != 'true' && needs.codex_answer.outputs.ready != 'true'
         run: |
-          echo "::error::Codex 主链路与 Claude Code fallback 均执行失败"
+          echo "::error::Claude Code 主链路与 Codex fallback 均执行失败"
           exit 1
 
   notify:

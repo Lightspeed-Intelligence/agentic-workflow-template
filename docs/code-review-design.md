@@ -4,7 +4,7 @@
 
 ## 一句话说清楚
 
-我们在 GitHub 上接入了 Codex 和 Claude Code，让它们像团队成员一样自动帮忙干活：PR 提上去由 Codex 优先审代码，Codex 失败时 Claude Code 自动接手；Issue 建出来仍可自动分析，评论里喊一声 `/impl` 还能直接写代码交 PR。
+我们在 GitHub 上接入了 Codex 和 Claude Code，让它们像团队成员一样自动帮忙干活：PR 提上去由 Claude Code 优先审代码，Claude Code 失败时 Codex 自动接手；Issue 建出来仍可自动分析，评论里喊一声 `/impl` 还能直接写代码交 PR。
 
 本文主要讲 **Code Review** 这部分。
 
@@ -25,7 +25,7 @@ sequenceDiagram
 
     Dev->>GH: 提交 PR
     GH->>CI: 触发 pull_request 事件
-    CI->>AI: 先启动 Codex；失败才启动 Claude Code
+    CI->>AI: 先启动 Claude Code；失败才启动 Codex
     AI->>AI: 读取本地 PR diff + 代码
     AI->>AI: 按 Skill 规则审查
     AI->>CI: 返回结构化 JSON（不操作 GitHub）
@@ -128,9 +128,9 @@ question:
 flowchart TD
     A["Step 1: 只读 Checkout<br/>固定 PR head/base SHA<br/>可选 PAT 读私有 submodule<br/>不持久化 Git 凭据"]
     B["Step 2: 准备可信输入<br/>template 固定 commit 的单文件审查 Skill<br/>consumer base 的历史准备脚本<br/>选择 full / incremental diff"]
-    C["Step 3: Codex + GPT-6.3-Astra<br/>完整本地执行权限"]
-    D{"Codex 进程、结构校验<br/>且无软失败信号?"}
-    E["Step 4: 独立 runner<br/>Claude Code + Claude Opus 5.5 fallback"]
+    C["Step 3: Claude Code + Claude Opus 5.5<br/>完整本地执行权限"]
+    D{"Claude Code 进程、结构校验<br/>且无软失败信号?"}
+    E["Step 4: 独立 runner<br/>Codex + GPT-6.3-Astra fallback"]
     F["Step 5: 上传结构化结果 artifact"]
     G["Step 6: 独立发布 Job<br/>校验 JSON 后代发 PR 评论"]
     H["Step 7: Step Summary + 飞书通知"]
@@ -173,9 +173,9 @@ flowchart TD
 
 Agent 可以修改临时工作区，但既没有可持久化的 Git 凭据，也没有 GitHub 写 token，因此不能把影响推回仓库。
 
-Claude Code 备用链路拥有完整本地权限；可选 `extra_allowed_tools` 仅声明仓库子目录中的
+Claude Code 主审拥有完整本地权限；可选 `extra_allowed_tools` 仅声明仓库子目录中的
 只读 Git 工具模式，经过 allowlist 校验，不会扩大 GitHub 权限。
-Codex 主链路使用完整本地权限时会绕过其内置 bubblewrap：GitHub 托管 runner 可能无法让
+Codex 备用链路使用完整本地权限时会绕过其内置 bubblewrap：GitHub 托管 runner 可能无法让
 bubblewrap 配置 loopback，导致沙箱初始化先于审查失败。这里不把本地沙箱当作 GitHub
 安全边界；真正的边界是独立 runner、只读 job token、无持久化凭据和单独发布 Job。
 
@@ -188,7 +188,7 @@ Agent 有完整本地权限，但 runner 只预装通用工具链。需要特定
 自身的编译与测试，捕获「声明了输出但没有下游读取」「配置缺少必需键」这类只在编译期
 暴露的问题。
 
-主审和备用审查各自使用 `agent_timeout_minutes`（默认 45 分钟），包括安装和上传。准备脚本内部时限由 `setup_timeout_minutes` 指定，步骤额外留 2 分钟。主审使用 `codex_reasoning_effort` 和 `codex_service_tier`，默认分别为 `medium` 和 `priority`。参见[工作流的可选配置](agentic-options.md)。
+主审和备用审查各自使用 `agent_timeout_minutes`（默认 45 分钟），包括安装和上传。准备脚本内部时限由 `setup_timeout_minutes` 指定，步骤额外留 2 分钟。备用审查使用 `codex_reasoning_effort` 和 `codex_service_tier`，默认分别为 `medium` 和 `priority`。参见[工作流的可选配置](agentic-options.md)。
 
 若安装是必要条件，设置 `fail_on_setup_error: true`。已声明的脚本缺失、失败或超时时，不执行该任务的模型，也不会因主任务准备失败而切换到备用模型。以下说明为默认行为。
 
@@ -318,8 +318,8 @@ Agent 的审查结果是一份结构化 JSON，评论正文也只是其中的待
   "important_count": 0,
   "suggestion_count": 2,
   "comment_body": "## PR 审查……",
-  "reviewer": "codex",
-  "model": "gpt-6.3-astra"
+  "reviewer": "claude",
+  "model": "claude-opus-5-5"
 }
 ```
 
@@ -475,6 +475,6 @@ flowchart TD
 - **完整范围优先、可信小增量** — 仅经认证的 1–3 个小问题修复走增量，其余覆盖完整 PR diff
 - **结构化输出** — JSON Schema 让 AI 的结果可编程，驱动通知和统计
 - **权限分层** — Agent 对临时 runner 高权限、对 GitHub 只读；副作用集中到确定性发布 Job
-- **主备隔离** — Codex 优先，失败时 Claude Code 在新 runner 上接手，避免环境污染
-- **软失败可见** — Codex 即使以 0 退出，只要结构化 `review_status` 为 `INCOMPLETE`，也会触发 fallback，不依赖自由文本正则猜测
+- **主备隔离** — Claude Code 优先，失败时 Codex 在新 runner 上接手，避免环境污染
+- **软失败可见** — Claude Code 即使以 0 退出，只要结构化 `review_status` 为 `INCOMPLETE`，也会触发 fallback，不依赖自由文本正则猜测
 - **高信号策略** — 宁可漏报也不误报，维护团队对自动审查的信任

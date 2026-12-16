@@ -2,8 +2,8 @@
 
 ## Fixed Runtime
 
-- Primary: `@openai/codex@0.177.4`, model `gpt-6.3-astra`, 默认 `model_reasoning_effort = "medium"`、`service_tier = "priority"`。可用 `codex_reasoning_effort`、`codex_service_tier` 覆盖；空字符串表示省略服务等级。
-- Fallback: `@anthropic-ai/claude-code@2.1.346` package wrapper, model `claude-opus-5-5`.
+- 主审： `@anthropic-ai/claude-code@2.1.346` package wrapper, model `claude-opus-5-5`.
+- 备用： `@openai/codex@0.177.4`, model `gpt-6.3-astra`, 默认 `model_reasoning_effort = "medium"`、`service_tier = "priority"`。可用 `codex_reasoning_effort`、`codex_service_tier` 覆盖；空字符串表示省略服务等级。
 - `pr-review.yml` installs both CLIs inline instead of through `run-agent`; its versions must equal
   `.github/actions/run-agent/action.yml`, which `scripts/test-agentic-workflow-contract.py` asserts.
 - `agent_timeout_minutes` 默认 45 分钟，主备分别计时，包含准备、安装、执行和上传。`setup_timeout_minutes` 默认 13 分钟，步骤上限再加 2 分钟。发布任务等待审查结束。

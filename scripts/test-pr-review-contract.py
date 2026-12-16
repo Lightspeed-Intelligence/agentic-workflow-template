@@ -248,27 +248,38 @@ def test_publisher_gate(workflow: str) -> None:
         assert not jq_accepts(program, value), value
 
     assert ".review_status == \"COMPLETE\"" in workflow
-    primary = job_block(workflow, "codex_review")
-    fallback = job_block(workflow, "claude_review")
-    assert workflow.index("  codex_review:") < workflow.index("  claude_review:")
+    primary = job_block(workflow, "claude_review")
+    fallback = job_block(workflow, "codex_review")
+    assert workflow.index("  claude_review:") < workflow.index("  codex_review:")
     scope = ("(inputs.review_drafts || github.event.pull_request.draft == false) && "
              "(!inputs.same_repo_only || github.event.pull_request.head.repo.full_name == github.repository)")
     assert f"    if: {scope}\n" in primary
     assert f"    if: always() && !cancelled() && {scope}\n" in job_block(workflow, "publish")
-    assert 'model = "gpt-6.3-astra"' in primary and 'service_tier = "priority"' in primary
-    assert "    needs: codex_review\n" in fallback and "--model claude-opus-5-5" in fallback
-    assert (f"    if: always() && !cancelled() && {scope} && needs.codex_review.outputs.ready != 'true'"
-            f" && needs.codex_review.outputs.setup_outcome != 'failure'"
-            f" && (!inputs.fail_on_setup_error || inputs.setup_script == '' || needs.codex_review.outputs.setup_outcome == 'success')\n") in fallback
+    assert 'model = "gpt-6.3-astra"' in fallback and 'service_tier = "priority"' in fallback
+    assert "    needs: claude_review\n" in fallback and "--model claude-opus-5-5" in primary
+    assert (f"    if: always() && !cancelled() && {scope} && needs.claude_review.outputs.ready != 'true'"
+            f" && needs.claude_review.outputs.setup_outcome != 'failure'"
+            f" && (!inputs.fail_on_setup_error || inputs.setup_script == '' || needs.claude_review.outputs.setup_outcome == 'success')\n") in fallback
     publisher = job_block(workflow, "publish")
     for reviewer, job, condition in (
-        ("codex", primary, "needs.codex_review.outputs.ready == 'true'"),
-        ("claude", fallback, "needs.codex_review.outputs.ready != 'true' && needs.claude_review.outputs.ready == 'true'"),
+        ("claude", primary, "needs.claude_review.outputs.ready == 'true'"),
+        ("codex", fallback, "needs.claude_review.outputs.ready != 'true' && needs.codex_review.outputs.ready == 'true'"),
     ):
         artifact = f"name: review-result-{reviewer}\n"
         assert artifact in job
         downloads = [step for step in publisher.split("      - name: ") if artifact in step]
         assert len(downloads) == 1 and f"        if: {condition}\n" in downloads[0], reviewer
+    assert "@anthropic-ai/claude-code@" in primary and "@openai/codex@" not in primary
+    assert "@openai/codex@" in fallback and "@anthropic-ai/claude-code@" not in fallback
+    assert "secrets.OPENAI_API_KEY" not in primary and "secrets.OPENAI_API_KEY" in fallback
+    assert 'reviewer: "claude", model: "claude-opus-5-5"' in primary
+    assert 'reviewer: "codex", model: "gpt-6.3-astra"' in fallback
+    footer = body[body.index('if [ "$REVIEWER"'):body.index('STATE_B64=')]
+    for provider, label in [("claude", "Claude Code 主链路 (claude-opus-5-5)"),
+                            ("codex", "Codex fallback 链路 (gpt-6.3-astra)")]:
+        rendered = run(["bash", "-eu", "-c", footer + '\nprintf "%s" "$FOOTER"'], env={"REVIEWER": provider})
+        assert label in rendered.stdout, provider
+    assert '[ "$REVIEWER" = "codex" ] && DESCRIPTION="${DESCRIPTION}（Codex fallback）"' in publisher
     assert body.index("STATE_B64=") < body.index("gh pr comment")
     assert "pr-review-state:v1:${STATE_B64}" in body
 
@@ -285,20 +296,25 @@ def test_schemas(workflow: str) -> None:
 
 
 def test_extra_allowed_tools(workflow: str) -> None:
-    match = re.search(r"grep -Eq '([^']+)' <<< \"\$pattern\"", workflow)
-    assert match
-    pattern = match.group(1)
+    primary = job_block(workflow, "claude_review")
+    fallback = job_block(workflow, "codex_review")
+    assert "      - *agent_options" in fallback
+    options = primary.split("      - &agent_options\n", 1)[1].split("\n      - ", 1)[0]
+    assert "EXTRA_ALLOWED_TOOLS: ${{ inputs.extra_allowed_tools }}" in options
+    validate = textwrap.dedent(options.split("        run: |\n", 1)[1])
+    review = extract_step_run(primary, "Review with Claude Code and Claude Opus 5.5")
+    build_args = review[review.index("EXTRA_TOOL_ARGS=()"):review.index('mkdir -p "$SAFE_ROOT"')]
+    assert '"${EXTRA_TOOL_ARGS[@]}"' in review
 
     def accepts(value: str) -> bool:
-        if "\n" in value or "\r" in value:
+        env = dict(PATH=os.environ["PATH"], SETUP_MINUTES="13", JOB_MINUTES="45", HAS_SETUP="false",
+                   EFFORT="medium", TIER="priority", GITHUB_OUTPUT=os.devnull, EXTRA_ALLOWED_TOOLS=value)
+        if run(["bash", "-eu", "-c", validate], env=env, check=False).returncode:
             return False
-        for item in value.split(","):
-            if run(["grep", "-Eq", pattern], input_text=item, check=False).returncode != 0:
-                return False
-            tool_path = item.removeprefix("Bash(git -C ").split(" ", 1)[0]
-            wrapped = f"/{tool_path}/"
-            if "/../" in wrapped or "/./" in wrapped or "//" in wrapped:
-                return False
+        command = build_args + 'for arg in "${EXTRA_TOOL_ARGS[@]}"; do printf "%s\\n" "$arg"; done'
+        actual = run(["bash", "-eu", "-c", command], env=env).stdout.splitlines()
+        expected = [arg for item in value.split(",") if item for arg in ("--allowedTools", item)]
+        assert actual == expected
         return True
 
     valid = [
@@ -315,6 +331,7 @@ def test_extra_allowed_tools(workflow: str) -> None:
         "Bash(git -C ./app diff:*)", "Bash(git -C /app diff:*)", "Bash(rm -rf /:*)",
         "Bash(git -C app diff:*)\nBash(rm -rf /:*)", "Bash(git -C app diff;id:*)",
     ]
+    assert accepts("") and accepts(",".join(valid))
     assert all(accepts(value) for value in valid)
     assert not any(accepts(value) for value in invalid)
 
@@ -374,8 +391,7 @@ def test_setup_hook_wiring(workflow: str) -> None:
 
     # 位置必须在审查范围冻结之后：diff/commit 列表已写入 RUNNER_TEMP，准备脚本无法
     # 再影响审查哪些改动；同时仍在安装 CLI 之前，它写入的 PATH 对 Agent 有效。
-    # 必须逐 job 切片：在整份 workflow 文本上用 str.index 只会命中 codex 主链路那一处，
-    # claude fallback 的顺序实际不会被检查。
+    # Search within each job so both providers are checked independently.
     for job, cli in (
         ("codex_review", "Install pinned Codex CLI"),
         ("claude_review", "Install pinned Claude Code CLI"),
@@ -701,8 +717,8 @@ def test_model_names(workflow: str, readme: str, question_workflow: str) -> None
 
     pr_example = re.search(r"// pr-review\n\{.*?\n\}", readme, re.DOTALL)
     question_example = re.search(r"// question\n\{.*?\n\}", readme, re.DOTALL)
-    assert pr_example and '"model": "gpt-6.3-astra | claude-opus-5-5"' in pr_example.group(0)
-    assert question_example and '"model": "gpt-6.3-astra | claude-opus-5-5"' in question_example.group(0)
+    assert pr_example and '"model": "claude-opus-5-5 | gpt-6.3-astra"' in pr_example.group(0)
+    assert question_example and '"model": "claude-opus-5-5 | gpt-6.3-astra"' in question_example.group(0)
     assert "model: claude-opus-5-5" in question_workflow
 
 
@@ -927,7 +943,7 @@ def test_blocking_findings_gate(workflow: str) -> None:
         result = run(["bash", "-c", gate], env=os.environ | {"CRITICAL_COUNT": str(count)}, check=False)
         assert result.returncode == expected, (count, result)
     # Model jobs remain successful for valid findings; only publication gates merge.
-    assert "critical_count" not in job_block(workflow, "claude_review").split("if:", 1)[1].split("runs-on:", 1)[0]
+    assert "critical_count" not in job_block(workflow, "codex_review").split("if:", 1)[1].split("runs-on:", 1)[0]
 
 
 def main() -> None:
