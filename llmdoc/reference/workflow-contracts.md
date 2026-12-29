@@ -36,7 +36,8 @@ revision; after updating a moving ref, use a fresh matching event/run to consume
 ## Secrets
 
 - Required model credential: `ANTHROPIC_API_KEY`.
-- Optional: `ANTHROPIC_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `FEISHU_WEBHOOK_TOKEN`.
+- `ANTHROPIC_BASE_URL` 用于 Claude Code；Codex 优先用 `OPENAI_BASE_URL`，为空时复用前者。没有可用端点时，相应模型不执行。
+- Optional: `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `FEISHU_WEBHOOK_TOKEN`.
 - Every Codex job resolves optional `OPENAI_API_KEY` and `OPENAI_BASE_URL` independently, falling back
   per field to the corresponding `ANTHROPIC_*` secret, and uses `gpt-6.3-astra` with an explicit
   `model_reasoning_effort = "medium"` by default. Every Claude primary job uses

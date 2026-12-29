@@ -682,9 +682,7 @@ def test_model_secret_routing(workflow: str, caller: str) -> None:
     assert workflow.count(
         'OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL || secrets.ANTHROPIC_BASE_URL }}'
     ) == 1
-    assert 'BASE_URL="${OPENAI_BASE_URL:-https://llm.fantacy.live}"' in workflow
     assert 'OPENAI_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}' not in workflow
-    assert 'BASE_URL="${ANTHROPIC_BASE_URL:-https://llm.fantacy.live}"' in workflow
 
 
 def test_codex_base_url(workflow: str) -> None:

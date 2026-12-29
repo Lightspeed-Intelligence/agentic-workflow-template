@@ -43,8 +43,6 @@ curl -fsSL https://raw.githubusercontent.com/Lightspeed-Intelligence/agentic-wor
 ```bash
 # 必需
 gh secret set ANTHROPIC_API_KEY
-
-# 可选 (自定义 API 端点)
 gh secret set ANTHROPIC_BASE_URL
 
 # 可选 (为 Codex 单独配置；每项未设置时回退到对应的 ANTHROPIC_* Secret)
@@ -252,7 +250,7 @@ Agent 不接收该 token，也不自行查询评论。仅当前序 review 没有
 | Secret                 | 必需 | 描述                                        |
 | ---------------------- | ---- | ------------------------------------------- |
 | `ANTHROPIC_API_KEY`    | ✅   | Anthropic API Key                           |
-| `ANTHROPIC_BASE_URL`   | ❌   | 自定义 API 端点 (代理/私有部署)             |
+| `ANTHROPIC_BASE_URL`   | ✅   | Claude Code 的 API 端点；未配置时不调用 Claude Code |
 | `OPENAI_API_KEY`       | ❌   | Codex API Key；为空时回退到 `ANTHROPIC_API_KEY` |
 | `OPENAI_BASE_URL`      | ❌   | Codex API 端点；为空时回退到 `ANTHROPIC_BASE_URL` |
 | `PAT_TOKEN`            | ❌   | 私有 submodule checkout；写代码 workflow 也可仅在 publisher 使用 |

@@ -629,6 +629,49 @@ def extract_dedented(text: str, start: str, end: str) -> str:
     return "\n".join(line[indent:] for line in lines)
 
 
+def test_provider_endpoints() -> None:
+    review = (ROOT / ".github/workflows/pr-review.yml").read_text()
+    shared, = [b for b in embedded_run_blocks(ACTION.read_text()) if 'export CODEX_HOME=' in b]
+    claude, = [b for b in embedded_run_blocks(review) if 'export ANTHROPIC_BASE_URL=' in b]
+    codex, = [b for b in embedded_run_blocks(review) if 'export CODEX_HOME=' in b]
+    # Actions logs the entire run block, even branches that never execute.
+    for script in (shared, claude, codex):
+        assert not re.search(r"https?://", script, re.I), "Model steps must not embed endpoint URLs"
+
+    preflight = shared.split('case "$PROVIDER" in', 1)[0]
+    for provider in ("claude", "codex"):
+        if provider == "claude":
+            start = shared.index("export ANTHROPIC_BASE_URL=")
+            shared_setup = preflight + shared[start:shared.index("\n", start)]
+            review_setup = claude.split("CLAUDE_WRAPPER=", 1)[0]
+            output = "ANTHROPIC_BASE_URL"
+        else:
+            shared_setup = preflight + shared[shared.index("export CODEX_HOME="):shared.index('case "$CODEX_EFFORT"')]
+            review_setup = codex.split('case "$CODEX_EFFORT"', 1)[0]
+            output = "endpoint"
+        for source, variable, setup in (("shared", "BASE_URL", shared_setup),
+                                        ("review", "ANTHROPIC_BASE_URL" if provider == "claude" else "OPENAI_BASE_URL", review_setup)):
+            with tempfile.TemporaryDirectory() as tmp:
+                fixture = Path(tmp) / "fixture"
+                fixture.write_text("{}")
+                env = dict(PATH="/usr/bin:/bin", RUNNER_TEMP=tmp, PROVIDER=provider, API_KEY="fixture",
+                           CONSUMER_WORKSPACE=tmp, PROMPT_FILE=str(fixture), SCHEMA_FILE=str(fixture),
+                           RESULT_FILE=str(Path(tmp) / "result.json"))
+                for value in (None, "", "  \t", "/", "https://gateway.invalid/service/", "https://gateway.invalid/v1/"):
+                    args = env if value is None else {**env, variable: value}
+                    script = setup + '\n[[ "$' + output + '" == "$EXPECTED" ]]'
+                    expected = (value or "").rstrip("/")
+                    if provider == "codex" and not expected.endswith("/v1"):
+                        expected += "/v1"
+                    result = run(["bash", "-eu", "-c", script], cwd=Path(tmp),
+                                 env={**args, "EXPECTED": expected}, check=False)
+                    if value and value.startswith("https://"):
+                        assert result.returncode == 0, (source, provider)
+                        assert value.rstrip("/") not in result.stdout + result.stderr
+                    else:
+                        assert result.returncode != 0 and "::error::Missing" in result.stdout, (source, provider)
+
+
 def test_claude_failure_diagnostics() -> None:
     # CLI 失败原因（如网关的渠道限制）只在 stdout JSON 的 result 里，stderr 为空。两处调用都必须
     # 把它打印成恰好一行 workflow 命令：result 可能含不可信文本，未转义的 CR/LF 会另起一行伪造命令。
@@ -949,6 +992,7 @@ def main() -> None:
     test_change_artifact_scripts()
     test_closes_is_publisher_owned()
     test_setup_hook_wiring()
+    test_provider_endpoints()
     test_claude_failure_diagnostics()
     test_model_ids_are_consistent()
     test_template_bootstrap()

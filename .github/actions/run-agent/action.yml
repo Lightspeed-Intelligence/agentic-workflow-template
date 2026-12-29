@@ -83,6 +83,11 @@ runs:
       run: |
         set -euo pipefail
         test -n "$API_KEY"
+        if [[ ! "${BASE_URL:-}" =~ [^[:space:]/] ]]; then
+          echo "::error::Missing base URL for $PROVIDER; configure the provider endpoint secret"
+          exit 1
+        fi
+
         test -d "$CONSUMER_WORKSPACE"
         test -s "$PROMPT_FILE"
         test -s "$SCHEMA_FILE"
@@ -95,8 +100,7 @@ runs:
             export OPENAI_API_KEY="$API_KEY"
             export CODEX_HOME="$RUNNER_TEMP/codex-home"
             mkdir -p "$CODEX_HOME"
-            endpoint="${BASE_URL:-https://llm.fantacy.live}"
-            endpoint="${endpoint%/}"
+            endpoint="${BASE_URL%/}"
             case "$endpoint" in
               */v1) ;;
               *) endpoint="$endpoint/v1" ;;
@@ -135,8 +139,7 @@ runs:
 
             export ANTHROPIC_API_KEY="$API_KEY"
             export ANTHROPIC_AUTH_TOKEN="$API_KEY"
-            export ANTHROPIC_BASE_URL="${BASE_URL:-https://llm.fantacy.live}"
-            export ANTHROPIC_BASE_URL="${ANTHROPIC_BASE_URL%/}"
+            export ANTHROPIC_BASE_URL="${BASE_URL%/}"
             export ANTHROPIC_CUSTOM_HEADERS="Authorization: Bearer $API_KEY"
             export DISABLE_AUTOUPDATER=1
             schema="$(jq -c . "$SCHEMA_FILE")"
