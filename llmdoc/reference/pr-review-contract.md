@@ -21,13 +21,15 @@
   base SHA. Empty is a no-op; by default a missing declared file warns and continues. Runs after review inputs are
   frozen and before CLI installation, bounded by the script's own configurable `timeout` with a step-level
   `timeout-minutes: 15` backstop, and with no secret in scope.
-- `ANTHROPIC_API_KEY` required; `ANTHROPIC_BASE_URL` optional.
+- `ANTHROPIC_API_KEY` required; `ANTHROPIC_BASE_URL` 是 Claude Code 运行所需的端点。
 - `OPENAI_API_KEY` and `OPENAI_BASE_URL` optional. Codex resolves each independently as
   `OPENAI_*` first, then the corresponding `ANTHROPIC_*` value; Claude always uses `ANTHROPIC_*`.
 - Feishu webhook optional.
 - `PAT_TOKEN` optional for PR-head checkout of cross-repository private submodules. Both reviewer
   checkouts resolve `PAT_TOKEN || github.token`, disable credential persistence, and never inject
   PAT into an Agent process.
+
+主备各自检查最终端点，缺失或仅含空白、斜杠时停止该次尝试，不使用内置地址。Claude Code 缺少端点时，若 Codex 有独立端点，仍可按原有规则接手。
 
 ## Artifact Schema
 
