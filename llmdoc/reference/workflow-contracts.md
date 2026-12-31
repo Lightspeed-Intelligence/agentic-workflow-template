@@ -50,6 +50,7 @@ revision; after updating a moving ref, use a fresh matching event/run to consume
 - 五个流程均以 `steps.artifact.outcome` 产生的 `ready` 输出选择主备。模型执行、结果校验和候选校验等可恢复错误使用步骤级容错，后续步骤检查原始 `outcome`，缺少产物不能视为成功。写入型任务必须同时满足候选和校验作业的 `ready`。两条路径均无可发布结果时，最终作业失败。
 - `.github/scripts/agentic/cache-plan.py` 随共享运行时固定版本检出。清单可复用 `~/.cache/`、`runner.temp` 和 `github.workspace` 下的受限子目录；动态键仅展开运行系统、UTC ISO 周和可信提交中单个清单文件的 `hashFiles` 摘要。
 - `restore_setup_caches` 默认关闭。启用时使用可信版本的 `.github/agentic/caches.json` 和 `setup_script`，只恢复、不保存；详见 `docs/agentic-options.md`。
+- 五个工作流各固定 3 处 `actions/cache/restore` v6.1.0（Node.js 24），备用任务通过 YAML 别名复用。完整提交号由 `scripts/test-agentic-options.py` 的 `CACHE_RESTORE` 校验。升级时不能只看步骤是否成功：命中时核对恢复文件内容并确认未重复安装，未命中时确认准备脚本能完成安装，且安装后的文件可用。
 
 - `question` Agent output has exactly `description`, `result_status` and `comment_body` before the
   normalizer adds reviewer/model identity. `issue-dispatch` additionally requires exactly

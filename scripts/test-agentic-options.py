@@ -20,6 +20,7 @@ WORKFLOWS = ROOT / '.github/workflows'
 ROUTES = {'pr-review': ('review', 'publish'), 'question': ('answer', 'answer'),
           'issue-dispatch': ('analyze', 'dispatch'), 'implement': ('candidate', 'implement'),
           'update-llmdoc': ('candidate', 'update')}
+CACHE_RESTORE = 'actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0'
 REVIEW = (WORKFLOWS / 'pr-review.yml').read_text()
 HEAD = 'a' * 40
 
@@ -114,7 +115,7 @@ class Options(unittest.TestCase):
             self.assertIn(f'SOURCE: {source}\n', plan)
             self.assertNotIn('secrets.', plan)
             self.assertNotRegex(text, r'uses: actions/cache(?:@|/save)')
-            self.assertEqual(plan.count('uses: actions/cache/restore@'), 3)
+            self.assertEqual(text.count('uses: actions/cache/restore@'), 3, name)
             self.assertIn('if: inputs.restore_setup_caches\n', plan)
             runtime = '.trusted-policy' if name == 'pr-review' else 'runtime'
             self.assertIn(f'CACHE_RUNTIME: {runtime}\n', plan)
@@ -124,9 +125,13 @@ class Options(unittest.TestCase):
             self.assertLess(primary.index('- name: Prepare '), primary.index('- &cache_plan'))
             self.assertLess(backup.index('- name: Prepare '), backup.index('- *cache_plan'))
             for i in range(3):
-                self.assertIn(f'- &restore_{i}', plan)
-                self.assertIn(f'outputs.groups)[{i}].path', plan)
-                self.assertIn(f'outputs.groups)[{i}].prefixes', plan)
+                step = plan.split(f'      - &restore_{i}\n', 1)[1].split('\n      - ', 1)[0]
+                self.assertIn(f'        uses: {CACHE_RESTORE}\n', step, name)
+                self.assertIn('if: inputs.restore_setup_caches &&', step)
+                for field in ('path', 'key', 'prefixes'):
+                    self.assertIn(f'outputs.groups)[{i}].{field}', step)
+                self.assertNotIn('lookup-only:', step)
+                self.assertNotIn('fail-on-cache-miss:', step)
                 self.assertLess(backup.index(f'- *restore_{i}'), backup.index('- name: Run repository setup script'))
         self.assertEqual(len(plans), 1)
 
@@ -228,9 +233,9 @@ class Options(unittest.TestCase):
             self.assertEqual(got[0]['key'], 'Linux-v2-' + digest)
             self.assertEqual(got[0]['prefixes'], 'Linux-v2-\nLinux-' + digest + '-')
             self.assertRegex(got[1]['key'], r'^res-\d{4}-W\d{2}$')
-            # actions/cache v4.2.3 hashes the input paths verbatim, then compression and salt.
+            # Cache versions depend on the original path strings, not just resolved locations.
             def version(path):
-                return hashlib.sha256('|'.join([path, 'zstd', '1.0']).encode()).hexdigest()
+                return hashlib.sha256('|'.join([path, 'zstd-without-long', '1.0']).encode()).hexdigest()
             saved = [str(temp / '.tools/v2'), str(ws / '.assets'), 'build/.deps']
             self.assertEqual([g['path'] for g in got], saved)
             self.assertEqual([version(g['path']) for g in got], list(map(version, saved)))
@@ -263,8 +268,16 @@ class Options(unittest.TestCase):
                 result = subprocess.run(['bash', '-c', example.replace('<SHA256>', digest)],
                                         cwd=tmp, env=env, capture_output=True)
                 self.assertEqual(result.returncode == 0, valid)
+            # A hit must supply usable bytes without invoking the installer.
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b'verified')
             install()
+            self.assertEqual(target.read_bytes(), b'verified')
+            self.assertFalse((tmp / 'downloads').exists())
+
+            target.unlink()
             install()
+            self.assertEqual(target.read_bytes(), b'verified')
             self.assertEqual((tmp / 'downloads').read_text(), 'x')
             target.write_bytes(b'stale')
             env['PAYLOAD'] = 'wrong'

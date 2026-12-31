@@ -47,11 +47,11 @@ with:
 
 ## 复用常规 CI 的缓存
 
-先在可信分支配置常规 CI 写入缓存。每组独立保存，恢复时使用**相同的路径和缓存键**，平台还会检查分支可见性、压缩方式等。示例为固定版本的 Linux 缓存；更新资源时同时更新键和安装脚本中的校验值。
+五个共享工作流的主备任务都使用 `actions/cache/restore` v6.1.0（Node.js 24），只恢复、不保存。先在可信分支配置常规 CI 写入缓存。每组独立保存，恢复时使用**相同的路径和缓存键**，平台还会检查分支可见性、压缩方式等。下例用版本标签展示 Linux 缓存的保存方式。正式使用时建议用[共享工作流](../.github/workflows/pr-review.yml)中 `actions/cache/restore` 对应的完整提交号固定同版本的 `save`。更新资源时同时更新键和安装脚本中的校验值。
 
 ```yaml
 # 常规 CI 的可信构建步骤之后，禁止在执行外部贡献的代码之后保存共享缓存。
-- uses: actions/cache/save@v4
+- uses: actions/cache/save@v6.1.0
   with:
     path: ~/.cache/build-tools
     key: linux-tools-v3
